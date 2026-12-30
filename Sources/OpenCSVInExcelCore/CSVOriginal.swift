@@ -26,13 +26,14 @@ extension CSVFiles {
             selection: Int?, confirmExcelAvailable: () throws -> Void = {}, cache: () throws -> CSVCache
         ) throws -> OpenTarget? {
             try prepareForExcel(selection: selection, confirmExcelAvailable: confirmExcelAvailable,
-                                cache: cache, exchange: exchangeFiles)
+                                cache: cache, write: Darwin.pwrite)
         }
 
-        // The exchange can be injected to exercise the commit boundary on synthetic files.
+        // Inject the write and sync boundaries for failure and concurrent-edit tests.
         func prepareForExcel(
             selection: Int?, confirmExcelAvailable: () throws -> Void = {},
-            cache: () throws -> CSVCache, exchange: (Int32, String, String) -> Int32
+            cache: () throws -> CSVCache, sync: (Int32) throws -> Void = synchronize,
+            write: (Int32, UnsafeRawPointer, Int, off_t) -> Int
         ) throws -> OpenTarget? {
             guard let selection else { return nil }
             guard candidates.indices.contains(selection) else { throw FileError.invalidSelection }
@@ -58,10 +59,14 @@ extension CSVFiles {
                 && canWrite(FileStamp(directory), in: directory, at: ".", mode: W_OK | X_OK)
             if writable {
                 guard file.links == 1 else { throw FileError.linkedSource }
-                if let original = try replace(with: converted, directory: directory, source: source,
-                                              confirmExcelAvailable: confirmExcelAvailable, exchange: exchange) {
-                    return .original(original)
+                let writableSource = openat(directory, name, readFlags | O_RDWR)
+                if writableSource >= 0 {
+                    defer { close(writableSource) }
+                    return .original(try writeBack(converted, directory: directory, source: writableSource,
+                                                   confirmExcelAvailable: confirmExcelAvailable, sync: sync, write: write))
                 }
+                let failure = errno
+                guard isWritePermissionError(failure) else { throw FileError.system("Open CSV for writing", failure) }
             }
 
             try requireUnchangedSource(directory: directory, source: source)
@@ -73,122 +78,182 @@ extension CSVFiles {
         }
 
         private func requireUnchangedSource(directory: Int32, source: Int32) throws {
-            guard parent.matchesParent(of: url), parent.isSameObject(as: try FileStamp(directory)),
-                  let visible = revision(at: directory, name: url.lastPathComponent),
-                  visible.isRegular, file.matchesAfterReading(visible),
-                  file.matchesAfterReading(try FileStamp(source)) else { throw FileError.sourceChanged }
+            guard file.matchesAfterReading(try currentSource(directory: directory, source: source)) else {
+                throw FileError.sourceChanged
+            }
         }
 
-        /// A nil result means the source was confirmed unchanged and permissions prevented replacement.
-        private func replace(
-            with converted: Data, directory: Int32, source: Int32,
-            confirmExcelAvailable: () throws -> Void, exchange: (Int32, String, String) -> Int32
-        ) throws -> Original? {
+        private func currentSource(directory: Int32, source: Int32) throws -> FileStamp {
+            let held = try FileStamp(source)
+            guard file.isSameObject(as: held), held.isRegular, held.links == file.links,
+                  held.owner == file.owner, held.group == file.group, held.mode == file.mode, held.flags == file.flags,
+                  parent.matchesParent(of: url), parent.isSameObject(as: try FileStamp(directory)),
+                  let visible = revision(at: directory, name: url.lastPathComponent),
+                  held.matchesAfterReading(visible), visible.links == held.links else {
+                throw FileError.sourceChanged
+            }
+            return held
+        }
+
+        private func writeBack(
+            _ converted: Data, directory: Int32, source: Int32, confirmExcelAvailable: () throws -> Void,
+            sync: (Int32) throws -> Void, write: (Int32, UnsafeRawPointer, Int, off_t) -> Int
+        ) throws -> Original {
             guard flock(source, LOCK_EX | LOCK_NB) == 0 else {
                 throw FileError.system("Lock original CSV", errno)
             }
-            let name = url.lastPathComponent
-            let stagedName = ".open-csv-in-excel-\(UUID().uuidString)"
-            let staged = openat(directory, stagedName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard staged >= 0 else {
-                let failure = errno
-                if isWritePermissionError(failure) { return nil }
-                throw FileError.system("Create adjacent CSV staging file", failure)
-            }
-            defer { close(staged) }
-            let stageIdentity = try FileStamp(staged)
-            var stageContainsReplacement = true
-            defer {
-                if stageContainsReplacement,
-                   let current = revision(at: directory, name: stagedName),
-                   current.device == stageIdentity.device, current.inode == stageIdentity.inode {
-                    _ = unlinkat(directory, stagedName, 0)
-                }
-            }
-
-            try writeBytes(converted, to: staged)
-            guard lseek(staged, 0, SEEK_SET) == 0,
-                  try readBytes(staged, limit: converted.count, limitError: .sourceChanged) == converted else {
-                throw FileError.sourceChanged
-            }
-            let sourceMetadata = try FileMetadata(source)
-            if fcopyfile(source, staged, nil, copyfile_flags_t(COPYFILE_METADATA)) != 0 {
-                throw FileError.system("Preserve CSV metadata", errno)
-            }
-            // copyfile can normalize quarantine information. Restore the exact attribute bytes.
-            let copiedAttributes = try extendedAttributes(on: staged)
-            for (attribute, value) in sourceMetadata.attributes where copiedAttributes[attribute] != value {
-                try setExtendedAttribute(attribute, value: value, on: staged)
-            }
-            try preserveTimestamps(file, on: staged)
-            let stagedStamp = try FileStamp(staged)
-            guard stagedStamp.mode == file.mode, stagedStamp.owner == file.owner,
-                  stagedStamp.group == file.group, stagedStamp.flags == file.flags,
-                  stagedStamp.birth == file.birth, stagedStamp.modified == file.modified,
-                  stagedStamp.accessed == file.accessed,
-                  try sourceMetadata == FileMetadata(staged) else {
-                throw FileError.metadataMismatch
-            }
-            try synchronize(staged)
-            try confirmExcelAvailable()
+            // Release now even if a just-forked process still has the descriptor before exec.
+            defer { _ = flock(source, LOCK_UN) }
             try requireUnchangedSource(directory: directory, source: source)
-            guard try canWrite(file, in: directory, at: name, mode: W_OK),
-                  try canWrite(FileStamp(directory), in: directory, at: ".", mode: W_OK | X_OK) else { return nil }
-            guard let currentStage = heldEntry(staged, in: directory, name: stagedName),
-                  stagedStamp.matchesAfterReading(currentStage) else { throw FileError.sourceChanged }
+            guard try readFromStart(source, limit: bytes.count) == bytes else { throw FileError.sourceChanged }
+            try requireUnchangedSource(directory: directory, source: source)
 
-            // The swap keeps the displaced inode until we confirm it was the original we inspected.
-            // Darwin has no conditional rename by inode.
-            guard exchange(directory, stagedName, name) == 0 else {
-                let failure = errno
-                try requireUnchangedSource(directory: directory, source: source)
-                if isWritePermissionError(failure) { return nil }
-                throw FileError.system("Atomically replace CSV", failure)
+            let folderName = ".open-csv-in-excel-\(UUID().uuidString)"
+            let backupName = "original.csv.bak"
+            guard mkdirat(directory, folderName, 0o700) == 0 else {
+                throw FileError.system("Create CSV backup directory", errno)
             }
-            stageContainsReplacement = false
+            let folder = openat(directory, folderName, directoryFlags)
+            guard folder >= 0 else { throw FileError.system("Open CSV backup directory", errno) }
+            defer { close(folder) }
+            let folderStamp = try FileStamp(folder)
+            var keepBackup = false
+            defer {
+                if !keepBackup, let visible = revision(at: directory, name: folderName),
+                   folderStamp.isSameObject(as: visible) {
+                    _ = unlinkat(directory, folderName, AT_REMOVEDIR)
+                }
+            }
+            guard folderStamp.isPrivateDirectory else { throw FileError.unsafeBackup }
+            try requireNoBackupACL(folder)
 
-            let displaced = heldEntry(source, in: directory, name: stagedName)
-            let published = heldEntry(staged, in: directory, name: name)
+            let backup = openat(folder, backupName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard backup >= 0 else { throw FileError.system("Create CSV backup", errno) }
+            defer { close(backup) }
+            let created = try FileStamp(backup)
+            var cleanupStamp = created
+            defer {
+                if !keepBackup, let visible = revision(at: folder, name: backupName),
+                   cleanupStamp.matchesAfterReading(visible), visible.links == 1 {
+                    _ = unlinkat(folder, backupName, 0)
+                }
+            }
+            guard created.isPrivateFile else { throw FileError.unsafeBackup }
+            try requireNoBackupACL(backup)
             do {
-                guard let displaced, file.matchesAfterExchange(displaced),
-                      let published, stagedStamp.matchesAfterExchange(published),
-                      parent.matchesParent(of: url) else { throw FileError.sourceChanged }
-                guard lseek(source, 0, SEEK_SET) == 0,
-                      try readBytes(source, limit: bytes.count, limitError: .sourceChanged) == bytes,
-                      try sourceMetadata == FileMetadata(source),
-                      try sourceMetadata == FileMetadata(staged) else { throw FileError.sourceChanged }
-                try synchronize(directory)
-                guard parent.matchesParent(of: url),
-                      let saved = heldEntry(source, in: directory, name: stagedName),
-                      displaced.matchesAfterReading(saved),
-                      let destination = heldEntry(staged, in: directory, name: name),
-                      published.matchesAfterReading(destination) else { throw FileError.sourceChanged }
-                guard unlinkat(directory, stagedName, 0) == 0 else {
-                    throw FileError.system("Remove displaced CSV after verification", errno)
-                }
-                return Original(url: url, file: published, parent: parent, wasConverted: true)
+                try writeBytes(bytes, to: backup)
             } catch {
-                // A path observation alone cannot tell us which file was displaced. Require both held inodes.
-                if displaced != nil,
-                   let published, stagedStamp.matchesAfterExchange(published),
-                   (try? FileMetadata(staged)) == sourceMetadata,
-                   heldEntry(source, in: directory, name: stagedName) != nil,
-                   let destination = heldEntry(staged, in: directory, name: name),
-                   published.matchesAfterReading(destination),
-                   exchangeFiles(directory, stagedName, name) == 0,
-                   heldEntry(source, in: directory, name: name) != nil,
-                   heldEntry(staged, in: directory, name: stagedName) != nil {
-                    stageContainsReplacement = true
-                    try? synchronize(directory)
-                    throw error
-                }
-                if let verified = verifiedPath(to: source, matching: file) {
-                    throw FileError.recoveryRequired(.verified(verified))
-                }
-                let candidate = unverifiedStagedPath(in: directory, matching: parent,
-                                                     name: stagedName, excluding: stagedStamp)
-                throw FileError.recoveryRequired(candidate.map(FileError.RecoveryLocation.unverified) ?? .unavailable)
+                // A failed backup write may leave a partial file. Only remove our held inode.
+                if let partial = try? FileStamp(backup) { cleanupStamp = partial }
+                throw error
             }
+            cleanupStamp = try FileStamp(backup)
+            try sync(backup)
+            try sync(folder)
+            try sync(directory)
+            let saved = try FileStamp(backup)
+
+            func verifiedBackup() throws -> Data {
+                guard let visibleFolder = revision(at: directory, name: folderName),
+                      visibleFolder.isPrivateDirectory, folderStamp.isSameObject(as: visibleFolder),
+                      let visibleBackup = revision(at: folder, name: backupName),
+                      visibleBackup.isPrivateFile, saved.matchesAfterReading(visibleBackup) else {
+                    throw FileError.unsafeBackup
+                }
+                try requireNoBackupACL(folder)
+                try requireNoBackupACL(backup)
+                let contents = try readFromStart(backup, limit: bytes.count)
+                guard contents == bytes, saved.matchesAfterReading(try FileStamp(backup)) else {
+                    throw FileError.unsafeBackup
+                }
+                return contents
+            }
+
+            var stamp = file
+            var prefixCount = 0
+            var length = bytes.count
+            var attemptedWrite = false
+
+            func current() throws {
+                guard stamp.matchesAfterReading(try currentSource(directory: directory, source: source)) else {
+                    throw FileError.sourceChanged
+                }
+            }
+
+            func verify(_ expected: Data) throws {
+                try current()
+                guard try readFromStart(source, limit: expected.count) == expected else { throw FileError.sourceChanged }
+                try current()
+            }
+
+            // The only revisions eligible for rollback are the exact prefix we wrote and the untouched tail.
+            func expectedContents(_ data: Data, replacing previous: Data) -> Data {
+                data.prefix(prefixCount) + previous.dropFirst(prefixCount).prefix(length - prefixCount)
+            }
+
+            func observeWrite() throws {
+                let next = try currentSource(directory: directory, source: source)
+                guard next.size == length else { throw FileError.sourceChanged }
+                stamp = next
+            }
+
+            func overwrite(_ data: Data, replacing previous: Data) throws {
+                prefixCount = 0
+                try data.withUnsafeBytes { buffer in
+                    guard let start = buffer.baseAddress else { return }
+                    while prefixCount < buffer.count {
+                        try current()
+                        attemptedWrite = true
+                        let count = write(source, start + prefixCount, buffer.count - prefixCount, off_t(prefixCount))
+                        if count < 0 && errno == EINTR { continue }
+                        guard count > 0, count <= buffer.count - prefixCount else {
+                            throw FileError.system("Write original CSV", count < 0 ? errno : EIO)
+                        }
+                        prefixCount += count
+                        length = max(length, prefixCount)
+                        try observeWrite()
+                        if prefixCount < buffer.count {
+                            try verify(expectedContents(data, replacing: previous))
+                        }
+                    }
+                }
+                if length != data.count {
+                    try verify(expectedContents(data, replacing: previous))
+                    attemptedWrite = true
+                    guard ftruncate(source, off_t(data.count)) == 0 else {
+                        throw FileError.system("Resize original CSV", errno)
+                    }
+                    length = data.count
+                    try observeWrite()
+                }
+                try sync(source)
+                try verify(data)
+            }
+
+            try confirmExcelAvailable()
+            _ = try verifiedBackup()
+            try verify(bytes)
+            do {
+                try overwrite(converted, replacing: bytes)
+            } catch {
+                guard attemptedWrite else { throw error }
+                keepBackup = true
+                do {
+                    let partial = expectedContents(converted, replacing: bytes)
+                    let original = try verifiedBackup()
+                    try verify(partial)
+                    if partial != bytes || !stamp.matchesAfterReading(file) {
+                        try overwrite(original, replacing: partial)
+                    }
+                    keepBackup = false
+                } catch {
+                    // Only advertise the held, still-verified backup, even if its containing folder was renamed.
+                    let recoveryPath = verifiedBackupPath(backup, matching: saved, bytes: bytes)
+                    throw FileError.recoveryRequired(recoveryPath.map(FileError.RecoveryLocation.verified) ?? .unavailable)
+                }
+                throw FileError.writeRestored(error.localizedDescription)
+            }
+            return Original(url: url, file: stamp, parent: parent, wasConverted: true)
         }
     }
 
@@ -257,17 +322,24 @@ private func openParent(of file: URL) throws -> Int32 {
     return searchable
 }
 
-private func heldEntry(_ descriptor: Int32, in directory: Int32, name: String) -> FileStamp? {
-    guard let held = try? FileStamp(descriptor), held.isRegular,
-          let visible = revision(at: directory, name: name),
-          held.matchesAfterReading(visible) else { return nil }
-    return held
+private func readFromStart(_ descriptor: Int32, limit: Int) throws -> Data {
+    guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw FileError.system("Seek CSV", errno) }
+    return try readBytes(descriptor, limit: limit, limitError: .sourceChanged)
 }
 
-private func verifiedPath(to descriptor: Int32, matching original: FileStamp) -> String? {
+private func requireNoBackupACL(_ descriptor: Int32) throws {
+    if let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) {
+        acl_free(UnsafeMutableRawPointer(acl))
+        throw FileError.unsafeBackup
+    }
+    guard errno == ENOENT else { throw FileError.system("Check CSV backup permissions", errno) }
+}
+
+private func verifiedBackupPath(_ descriptor: Int32, matching original: FileStamp, bytes: Data) -> String? {
     var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-    guard let held = try? FileStamp(descriptor), held.links > 0,
-          held.isSameObject(as: original),
+    guard let held = try? FileStamp(descriptor), held.isPrivateFile,
+          original.isSameObject(as: held), (try? requireNoBackupACL(descriptor)) != nil,
+          (try? readFromStart(descriptor, limit: bytes.count)) == bytes,
           buffer.withUnsafeMutableBufferPointer({ open_csv_in_excel_descriptor_path(descriptor, $0.baseAddress) }) == 0,
           let path = String(validatingUTF8: buffer), path.hasPrefix("/"),
           let visible = revision(at: AT_FDCWD, name: path),
@@ -275,39 +347,10 @@ private func verifiedPath(to descriptor: Int32, matching original: FileStamp) ->
     return path
 }
 
-// Locate the possible recovery file without trusting it as the displaced original.
-private func unverifiedStagedPath(
-    in directory: Int32, matching parent: FileStamp, name: String, excluding replacement: FileStamp
-) -> String? {
-    guard let folder = verifiedPath(to: directory, matching: parent),
-          let observed = revision(at: directory, name: name), observed.isRegular,
-          observed.device != replacement.device || observed.inode != replacement.inode else { return nil }
-    let path = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(name).path
-    guard let visible = revision(at: AT_FDCWD, name: path),
-          observed.matchesAfterReading(visible) else { return nil }
-    return path
-}
-
-private struct FileMetadata: Equatable {
-    let attributes: [String: Data]
-    let acl: String?
-
-    init(_ descriptor: Int32) throws {
-        attributes = try extendedAttributes(on: descriptor)
-        acl = try accessControlList(on: descriptor)
-    }
-}
-
 private extension FileStamp {
     func matchesParent(of file: URL) -> Bool {
         guard let current = revision(at: AT_FDCWD, name: file.deletingLastPathComponent().path) else { return false }
         return current.mode & S_IFMT == S_IFDIR && isSameObject(as: current)
-    }
-
-    func matchesAfterExchange(_ other: Self) -> Bool {
-        isSameObject(as: other) && size == other.size && modified == other.modified
-            && owner == other.owner && group == other.group && mode == other.mode
-            && flags == other.flags && links == other.links
     }
 }
 
@@ -324,24 +367,6 @@ private func canWrite(_ stamp: FileStamp, in directory: Int32, at name: String, 
     throw FileError.system("Check CSV write permission", failure)
 }
 
-private func exchangeFiles(_ directory: Int32, _ from: String, _ to: String) -> Int32 {
-    renameatx_np(directory, from, directory, to, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY))
-}
-
-private func preserveTimestamps(_ original: FileStamp, on descriptor: Int32) throws {
-    for (attribute, timestamp) in [(ATTR_CMN_CRTIME, original.birth),
-                                   (ATTR_CMN_MODTIME, original.modified),
-                                   (ATTR_CMN_ACCTIME, original.accessed)] {
-        var attributes = attrlist()
-        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-        attributes.commonattr = UInt32(attribute)
-        var value = timestamp.value
-        guard fsetattrlist(descriptor, &attributes, &value, MemoryLayout<timespec>.size, 0) == 0 else {
-            throw FileError.system("Preserve CSV timestamps", errno)
-        }
-    }
-}
-
 let quarantineAttribute = "com.apple.quarantine"
 
 func setExtendedAttribute(_ name: String, value: Data, on descriptor: Int32) throws {
@@ -349,7 +374,7 @@ func setExtendedAttribute(_ name: String, value: Data, on descriptor: Int32) thr
     guard result == 0 else { throw FileError.system("Write CSV extended attribute", errno) }
 }
 
-private func extendedAttribute(_ name: String, on descriptor: Int32) throws -> Data? {
+func extendedAttribute(_ name: String, on descriptor: Int32) throws -> Data? {
     let size = fgetxattr(descriptor, name, nil, 0, 0, 0)
     if size < 0 {
         if errno == ENOATTR || errno == ENOTSUP { return nil }
@@ -360,29 +385,4 @@ private func extendedAttribute(_ name: String, on descriptor: Int32) throws -> D
         throw FileError.sourceChanged
     }
     return value
-}
-
-private func extendedAttributes(on descriptor: Int32) throws -> [String: Data] {
-    let length = flistxattr(descriptor, nil, 0, 0)
-    guard length >= 0 else { throw FileError.system("List CSV extended attributes", errno) }
-    var buffer = [CChar](repeating: 0, count: length)
-    guard flistxattr(descriptor, &buffer, length, 0) == length else { throw FileError.sourceChanged }
-    var attributes: [String: Data] = [:]
-    for encoded in buffer.split(separator: 0) {
-        guard let name = String(bytes: encoded.map(UInt8.init(bitPattern:)), encoding: .utf8),
-              let value = try extendedAttribute(name, on: descriptor) else { throw FileError.sourceChanged }
-        attributes[name] = value
-    }
-    return attributes
-}
-
-private func accessControlList(on descriptor: Int32) throws -> String? {
-    guard let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) else {
-        if errno == ENOENT { return nil }
-        throw FileError.system("Read CSV access control list", errno)
-    }
-    defer { acl_free(UnsafeMutableRawPointer(acl)) }
-    guard let text = acl_to_text(acl, nil) else { throw FileError.system("Inspect CSV access control list", errno) }
-    defer { acl_free(text) }
-    return String(cString: text)
 }

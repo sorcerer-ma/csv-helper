@@ -95,6 +95,9 @@ public final class CSVCache: Sendable {
         try writeBytes(bytes, to: file)
         if let quarantine {
             try setExtendedAttribute(quarantineAttribute, value: quarantine, on: file)
+            guard try extendedAttribute(quarantineAttribute, on: file) == quarantine else {
+                throw FileError.metadataMismatch
+            }
         }
         try synchronize(file)
         let record = PendingCopy(file: try FileStamp(file))
@@ -247,8 +250,6 @@ struct FileStamp: Codable, Equatable, Sendable {
             nanoseconds = value.tv_nsec
         }
 
-        var value: timespec { timespec(tv_sec: seconds, tv_nsec: nanoseconds) }
-
         var secondsSinceEpoch: TimeInterval { Double(seconds) + Double(nanoseconds) / 1e9 }
     }
 
@@ -312,11 +313,11 @@ struct FileStamp: Codable, Equatable, Sendable {
 
 enum FileError: LocalizedError {
     enum RecoveryLocation {
-        case verified(String), unverified(String), unavailable
+        case verified(String), unavailable
     }
 
     case notCSV, notRegular, sourceChanged, unsafeCache, linkedSource, invalidSelection, metadataMismatch
-    case recoveryRequired(RecoveryLocation)
+    case unsafeBackup, writeRestored(String), recoveryRequired(RecoveryLocation)
     case system(String, Int32)
 
     var errorDescription: String? {
@@ -335,15 +336,17 @@ enum FileError: LocalizedError {
             return "无法识别所选编码。The selected encoding is invalid."
         case .metadataMismatch:
             return "无法保留文件权限或元数据。Could not preserve the file permissions or metadata."
+        case .unsafeBackup:
+            return "无法安全创建或核实 CSV 备份。Could not safely create or verify a CSV backup."
+        case let .writeRestored(reason):
+            return "CSV 写入失败，已核实原始内容仍在原路径。Writing the CSV failed. The original contents were verified at the original path.\n\n\(reason)"
         case let .recoveryRequired(location):
-            let warning = "无法安全回滚。原路径的内容可能已改变，请先不要继续保存该文件。The replacement could not be safely rolled back. The contents at the original path may have changed. Do not save that file again until you have checked the files."
+            let warning = "无法安全恢复原内容。原路径的内容可能已改变，请先不要继续保存该文件。The original contents could not be safely restored. The original path may have changed. Do not save the file again until you have checked it."
             switch location {
             case let .verified(path):
-                return warning + "\n\n已核实的原件位置。Verified original file location.\n\(path)"
-            case let .unverified(path):
-                return warning + "\n\n请手动检查以下隐藏文件，其身份和内容未经核实。Inspect this hidden file manually. Its identity and contents could not be verified.\n\(path)"
+                return warning + "\n\n已核实的原始内容备份。Verified backup of the original contents.\n\(path)"
             case .unavailable:
-                return warning + "\n\n无法核实原件位置，也没有可确认位置的待检查隐藏文件。The original location could not be verified, and no hidden file could be located for inspection."
+                return warning + "\n\n无法核实备份位置。The backup location could not be verified."
             }
         case let .system(operation, code):
             return "\(operation): \(NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription)"

@@ -41,11 +41,11 @@ final class CSVOriginalTests {
         let target = try #require(try document.prepareForExcel(selection: utf8, cache: unavailableCache))
         #expect(try target.validatedURL() == sourceURL.standardizedFileURL)
         #expect(try Data(contentsOf: sourceURL) == Data(CSVEncoding.utf8BOM) + bytes)
-        #expect(try stamp(sourceURL).inode != before.inode)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
         #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
     }
 
-    @Test func selectedLegacyDecodingsAndBothUTF16ByteOrdersReplaceTheOriginal() throws {
+    @Test func selectedLegacyDecodingsAndBothUTF16ByteOrdersWriteBack() throws {
         let fixtures: [(Data, String)] = [
             (Data([0x95, 0x32, 0x82, 0x36, 0x2C, 0x31, 0x0D, 0x0A]), "𠀀,1\r\n"),
             (Data([0xD6, 0xD0, 0xCE, 0xC4, 0x2C, 0x31]), "中文,1"),
@@ -82,7 +82,7 @@ final class CSVOriginalTests {
         }
     }
 
-    @Test func replacementPreservesPermissionsOwnershipDatesACLAndExtendedAttributes() throws {
+    @Test func writeBackPreservesInodePermissionsACLAndAttributesAndAdvancesMtime() throws {
         try Data("name,value".utf8).write(to: sourceURL)
         let attrName = "org.open-csv-in-excel.test"
         let note = Data("fixture metadata".utf8)
@@ -108,8 +108,9 @@ final class CSVOriginalTests {
         let after = try stamp(sourceURL)
         #expect(after.mode == before.mode)
         #expect(after.owner == before.owner && after.group == before.group)
-        #expect(after.birth == before.birth && after.modified == before.modified)
-        #expect(after.accessed == before.accessed)
+        #expect(after.isSameObject(as: before))
+        #expect(after.modified.seconds > before.modified.seconds)
+        #expect(after.changed.seconds >= before.changed.seconds)
         #expect(try attribute(attrName, at: sourceURL) == note)
         #expect(try attribute(quarantineAttribute, at: sourceURL) == quarantine)
         let updated = open(sourceURL.path, O_RDONLY)
@@ -267,229 +268,202 @@ final class CSVOriginalTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
     }
 
-    @Test func atomicIOFailureDoesNotUseCacheOrDamageOriginal() throws {
+    @Test func backupIsPrivateAndSyncedBeforeAnyBytesAreOverwritten() throws {
         let bytes = Data("a,b".utf8)
         try bytes.write(to: sourceURL)
-        let original = try stamp(sourceURL)
         let document = try CSVFiles.inspect(sourceURL)
-        var attemptedExchange = false
-        #expect(throws: FileError.self) {
-            try document.prepareForExcel(selection: 0, cache: unavailableCache) { _, _, _ in
-                attemptedExchange = true
-                errno = EIO
-                return -1
-            }
-        }
-        #expect(attemptedExchange)
-        #expect(try stamp(sourceURL).matchesAfterReading(original))
-        #expect(try Data(contentsOf: sourceURL) == bytes)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
-    }
-
-    @Test func editAtTheAtomicExchangeBoundaryRollsBackAndPreservesTheConcurrentEdit() throws {
-        try Data("a,b".utf8).write(to: sourceURL)
-        let document = try CSVFiles.inspect(sourceURL)
-        let edited = Data("race,edited".utf8)
-        #expect(throws: FileError.self) {
-            try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
-                let concurrent = openat(fd, name, O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC)
-                guard concurrent >= 0 else { Issue.record("Could not open synthetic source"); return -1 }
-                defer { close(concurrent) }
-                do { try writeBytes(edited, to: concurrent) }
-                catch { Issue.record(error); errno = EIO; return -1 }
-                return renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY))
-            }
-        }
-        #expect(try Data(contentsOf: sourceURL) == edited)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
-    }
-
-    @Test(arguments: [false, true])
-    func atomicSaveAtTheExchangeBoundaryPreservesTheUnverifiedEdit(renameParent: Bool) throws {
-        let bytes = Data("a,b".utf8)
-        let edited = Data("race,edited".utf8)
-        try bytes.write(to: sourceURL)
-        let document = try CSVFiles.inspect(sourceURL)
-        let originalInode = try stamp(sourceURL).inode
-        let actualDirectory = renameParent ? directory.appendingPathComponent("renamed") : originalDirectory
-        let actualSource = actualDirectory.appendingPathComponent(sourceURL.lastPathComponent)
-        var expectedCandidate: URL?
-        var editedInode: UInt64?
-        var reportedCandidate: String?
-        do {
-            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
+        var syncedBackup = false
+        var checkedBackup = false
+        let target = try #require(try document.prepareForExcel(
+            selection: 0, cache: unavailableCache, sync: { fd in
+                try synchronize(fd)
+                if try FileStamp(fd).isPrivateFile { syncedBackup = true }
+            }, write: { fd, start, count, offset in
                 do {
-                    try edited.write(to: self.sourceURL, options: .atomic)
-                    editedInode = try self.stamp(self.sourceURL).inode
-                    guard renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else {
-                        Issue.record("Synthetic exchange failed")
-                        return -1
-                    }
-                    expectedCandidate = actualDirectory.appendingPathComponent(stage)
-                    if renameParent {
-                        try FileManager.default.moveItem(at: self.originalDirectory, to: actualDirectory)
-                    }
+                    let backup = try backupURL()
+                    #expect(syncedBackup)
+                    #expect(try stamp(backup).isPrivateFile)
+                    #expect(try stamp(backup.deletingLastPathComponent()).isPrivateDirectory)
+                    #expect(try Data(contentsOf: backup) == bytes)
+                    #expect(try Data(contentsOf: sourceURL) == bytes)
+                    checkedBackup = true
+                    return pwrite(fd, start, count, offset)
                 } catch {
                     Issue.record(error)
                     errno = EIO
                     return -1
                 }
-                return 0
-            }
-            Issue.record("Unexpected Excel handoff for an unverified exchange")
-        } catch let error as FileError {
-            guard case let .recoveryRequired(.unverified(path)) = error else {
-                Issue.record("Expected an unverified recovery location, got \(error)")
-                return
-            }
-            reportedCandidate = path
-            #expect(error.localizedDescription.contains(path))
-            #expect(error.localizedDescription.contains("The contents at the original path may have changed."))
-            #expect(error.localizedDescription.contains("Do not save that file again"))
-            #expect(error.localizedDescription.contains("Its identity and contents could not be verified."))
-        }
-
-        let candidate = try #require(expectedCandidate)
-        let reported = try #require(reportedCandidate)
-        let latestInode = try #require(editedInode)
-        #expect(latestInode != originalInode)
-        #expect(URL(fileURLWithPath: reported).standardizedFileURL == candidate.standardizedFileURL)
-        #expect(try stamp(candidate).inode == latestInode)
-        #expect(try Data(contentsOf: candidate) == edited)
-        #expect(try Data(contentsOf: actualSource) == Data(CSVEncoding.utf8BOM) + bytes)
-    }
-
-    @Test(arguments: ["com.apple.quarantine", "org.open-csv-in-excel.test"])
-    func lateExtendedAttributeChangesSurviveRollback(name: String) throws {
-        let original = Data("name,value".utf8)
-        try original.write(to: sourceURL)
-        let concurrent = open(sourceURL.path, O_RDONLY)
-        try #require(concurrent >= 0)
-        defer { close(concurrent) }
-        if name != quarantineAttribute {
-            try setExtendedAttribute(name, value: Data("old".utf8), on: concurrent)
-        }
-        let update = name == quarantineAttribute
-            ? Data("0081;67483965;TestFixture;56C32E76-0A60-4B53-ADF5-486380F56117".utf8)
-            : Data("concurrent metadata".utf8)
-
-        try performConflictingExchange { _, _, _ in
-            try setExtendedAttribute(name, value: update, on: concurrent)
-        }
-        #expect(try attribute(name, at: sourceURL) == update)
-        #expect(try Data(contentsOf: sourceURL) == original)
+            }))
+        #expect(checkedBackup && target.wasConvertedInPlace)
         #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
     }
 
-    @Test func lateACLChangeSurvivesRollback() throws {
-        let original = Data("name,value".utf8)
-        try original.write(to: sourceURL)
-        try performConflictingExchange { _, _, _ in try self.addACL("readattr,readextattr") }
-        let fd = open(sourceURL.path, O_RDONLY)
+    @Test func backupSyncFailureNeverWritesTheOriginal() throws {
+        let bytes = Data("a,b".utf8)
+        try bytes.write(to: sourceURL)
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        struct BackupFailure: Error {}
+        #expect(throws: BackupFailure.self) {
+            try document.prepareForExcel(selection: 0, cache: unavailableCache, sync: { _ in
+                throw BackupFailure()
+            }, write: { _, _, _, _ in
+                Issue.record("Source write attempted after backup failure")
+                return -1
+            })
+        }
+        #expect(try stamp(sourceURL).matchesAfterReading(before))
+        #expect(try Data(contentsOf: sourceURL) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
+    }
+
+    @Test func sourceLockContentionLeavesTheOriginalAndFolderUntouched() throws {
+        let bytes = Data("a,b".utf8)
+        try bytes.write(to: sourceURL)
+        let fd = open(sourceURL.path, O_RDWR)
         try #require(fd >= 0)
         defer { close(fd) }
-        let acl = try #require(acl_get_fd_np(fd, ACL_TYPE_EXTENDED))
-        defer { acl_free(UnsafeMutableRawPointer(acl)) }
-        let aclText = try #require(acl_to_text(acl, nil))
-        defer { acl_free(aclText) }
-        #expect(String(cString: aclText).contains("readattr"))
-        #expect(try Data(contentsOf: sourceURL) == original)
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        let document = try CSVFiles.inspect(sourceURL)
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache)
+            Issue.record("Expected an exclusive lock conflict")
+        } catch FileError.system(let operation, let code) {
+            #expect(operation == "Lock original CSV" && code == EWOULDBLOCK)
+        }
+        #expect(try Data(contentsOf: sourceURL) == bytes)
         #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
     }
 
-    @Test func substitutedDisplacedNameIsNeverRestoredOrDeleted() throws {
+    @Test func partialWriteFailureRestoresAndVerifiesTheSameInode() throws {
         let bytes = Data("a,b".utf8)
-        let outsider = Data("unrelated payload".utf8)
+        try bytes.write(to: sourceURL)
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        var attempts = 0
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, write: { fd, start, count, offset in
+                attempts += 1
+                if attempts == 1 { return pwrite(fd, start, 2, offset) }
+                if attempts == 2 { errno = EIO; return -1 }
+                return pwrite(fd, start, count, offset)
+            })
+            Issue.record("Expected the partial write failure")
+        } catch FileError.writeRestored {}
+        #expect(attempts == 3)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
+        #expect(try Data(contentsOf: sourceURL) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
+    }
+
+    @Test func aConcurrentTailEditAfterAShortWritePreventsFurtherOverwrites() throws {
+        let bytes = Data("a,bcd".utf8)
+        let competingTail = Data("XY".utf8)
         try bytes.write(to: sourceURL)
         let document = try CSVFiles.inspect(sourceURL)
-        let moved = originalDirectory.appendingPathComponent("moved-away")
-        var unknown: URL?
-        var recovery: String?
+        var writes = 0
         do {
-            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
-                guard renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else {
-                    Issue.record("Synthetic exchange failed")
-                    return -1
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, write: { fd, start, _, offset in
+                writes += 1
+                let result = pwrite(fd, start, 2, offset)
+                if writes == 1 {
+                    let editor = open(sourceURL.path, O_WRONLY)
+                    if editor >= 0 {
+                        let count = competingTail.withUnsafeBytes { pwrite(editor, $0.baseAddress, $0.count, 3) }
+                        #expect(count == 2)
+                        close(editor)
+                    } else {
+                        Issue.record("Could not open the simulated editor")
+                    }
                 }
-                do {
-                    let path = self.originalDirectory.appendingPathComponent(stage)
-                    try FileManager.default.moveItem(at: path, to: moved)
-                    try outsider.write(to: path)
-                    unknown = path
-                } catch { Issue.record(error) }
-                return 0
-            }
-            Issue.record("Expected unsafe recovery to be reported")
-        } catch let error as FileError {
-            guard case let .recoveryRequired(.verified(path)) = error else {
-                Issue.record("Expected the verified original location, got \(error)")
-                return
-            }
-            recovery = path
-            let unrelated = try #require(unknown)
-            #expect(!error.localizedDescription.contains(unrelated.path))
-            #expect(!error.localizedDescription.contains("Inspect this hidden file manually."))
+                return result
+            })
+            Issue.record("Expected the short-write conflict")
+        } catch FileError.recoveryRequired(.verified(let path)) {
+            #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == bytes)
         }
-        let reported = try #require(recovery)
-        #expect(URL(fileURLWithPath: reported).standardizedFileURL == moved.standardizedFileURL)
+        #expect(writes == 1)
+        #expect(try Data(contentsOf: sourceURL) == Data(CSVEncoding.utf8BOM.prefix(2)) + Data("bXY".utf8))
+    }
+
+    @Test func syncFailureAfterShrinkingRestoresAllOriginalBytes() throws {
+        let bytes = Data([0xFF, 0xFE, 0x61, 0x00, 0x2C, 0x00, 0x62, 0x00, 0x0A, 0x00])
+        try bytes.write(to: sourceURL)
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        var sourceSyncs = 0
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, sync: { fd in
+                if try FileStamp(fd).isSameObject(as: before) {
+                    sourceSyncs += 1
+                    if sourceSyncs == 1 {
+                        #expect(try Data(contentsOf: sourceURL) == CSVEncoding.utf8WithBOM("a,b\n"))
+                        throw FileError.system("Fixture source sync", EIO)
+                    }
+                }
+                try synchronize(fd)
+            }, write: pwrite)
+            Issue.record("Expected the source sync failure")
+        } catch FileError.writeRestored {}
+        #expect(sourceSyncs == 2)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
+        #expect(try Data(contentsOf: sourceURL) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
+    }
+
+    @Test(arguments: [false, true])
+    func concurrentEditorKeepsItsBytesAndLeavesARecoveryBackup(replacePath: Bool) throws {
+        let bytes = Data("a,b".utf8)
+        let latest = Data("independent,edit".utf8)
+        try bytes.write(to: sourceURL)
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, sync: { fd in
+                if try FileStamp(fd).isSameObject(as: before) {
+                    try latest.write(to: sourceURL, options: replacePath ? .atomic : [])
+                }
+                try synchronize(fd)
+            }, write: pwrite)
+            Issue.record("Expected a reported concurrent edit")
+        } catch FileError.recoveryRequired(.verified(let path)) {
+            let backup = URL(fileURLWithPath: path)
+            #expect(backup.standardizedFileURL == (try backupURL()).standardizedFileURL)
+            #expect(try Data(contentsOf: backup) == bytes)
+        }
+        #expect(try Data(contentsOf: sourceURL) == latest)
+    }
+
+    @Test func substitutedBackupIsNeverUsedOrDeleted() throws {
+        let bytes = Data("a,b".utf8)
+        let unrelated = Data("unrelated,file".utf8)
+        let moved = originalDirectory.appendingPathComponent("moved.bak")
+        try bytes.write(to: sourceURL)
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, sync: { fd in
+                if try FileStamp(fd).isSameObject(as: before) {
+                    let backup = try backupURL()
+                    try FileManager.default.moveItem(at: backup, to: moved)
+                    try unrelated.write(to: backup)
+                    throw FileError.system("Fixture source sync", EIO)
+                }
+                try synchronize(fd)
+            }, write: pwrite)
+            Issue.record("Expected a reported recovery backup")
+        } catch FileError.recoveryRequired(.verified(let path)) {
+            #expect(URL(fileURLWithPath: path).standardizedFileURL == moved.standardizedFileURL)
+        }
         #expect(try Data(contentsOf: moved) == bytes)
-        #expect(try Data(contentsOf: #require(unknown)) == outsider)
+        #expect(try Data(contentsOf: backupURL()) == unrelated)
         #expect(try Data(contentsOf: sourceURL) == Data(CSVEncoding.utf8BOM) + bytes)
     }
 
-    @Test func recoveryAfterParentRenameReportsVerifiedCurrentPath() throws {
-        let bytes = Data("a,b".utf8)
-        let edited = Data("published,edited".utf8)
-        try bytes.write(to: sourceURL)
-        let document = try CSVFiles.inspect(sourceURL)
-        let renamed = directory.appendingPathComponent("renamed")
-        let renamedSource = renamed.appendingPathComponent(sourceURL.lastPathComponent)
-        var expectedRecovery: URL?
-        var recovery: String?
-        do {
-            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
-                guard renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else {
-                    Issue.record("Synthetic exchange failed")
-                    return -1
-                }
-                do {
-                    try FileManager.default.moveItem(at: self.originalDirectory, to: renamed)
-                    try edited.write(to: renamedSource)
-                    expectedRecovery = renamed.appendingPathComponent(stage)
-                } catch { Issue.record(error) }
-                return 0
-            }
-            Issue.record("Expected rollback to refuse replacing the edited file")
-        } catch FileError.recoveryRequired(.verified(let path)) {
-            recovery = path
-        }
-        let location = try #require(recovery)
-        let expected = try #require(expectedRecovery)
-        #expect(URL(fileURLWithPath: location).standardizedFileURL == expected.standardizedFileURL)
-        #expect(try Data(contentsOf: URL(fileURLWithPath: location)) == bytes)
-        #expect(try Data(contentsOf: renamedSource) == edited)
-    }
-
-    @Test func missingDisplacedInodeDoesNotProduceARecoveryPath() throws {
-        try Data("a,b".utf8).write(to: sourceURL)
-        let document = try CSVFiles.inspect(sourceURL)
-        do {
-            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
-                guard renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0 else {
-                    Issue.record("Synthetic exchange failed")
-                    return -1
-                }
-                #expect(unlinkat(fd, stage, 0) == 0)
-                return 0
-            }
-            Issue.record("Expected to be told that the original location could not be verified")
-        } catch let error as FileError {
-            guard case .recoveryRequired(.unavailable) = error else {
-                Issue.record("Expected no recovery location, got \(error)")
-                return
-            }
-            #expect(error.localizedDescription.contains("no hidden file could be located for inspection"))
-        }
+    private func backupURL() throws -> URL {
+        let folders = try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path)
+        let name = try #require(folders.first { $0.hasPrefix(".open-csv-in-excel-") })
+        return originalDirectory.appendingPathComponent(name).appendingPathComponent("original.csv.bak")
     }
 
     @Test @MainActor func successfulHandoffOnlyReportsFallbackAndFailedHandoffTracksConvertedOriginals() async throws {
@@ -550,21 +524,6 @@ final class CSVOriginalTests {
         let completedFile = requests.attempt(document.identity)
         let replacedFile = requests.attempt(try CSVFiles.inspect(sourceURL).identity)
         #expect(!completedPath && !completedFile && !replacedFile)
-    }
-
-    private func performConflictingExchange(_ update: (Int32, String, String) throws -> Void) throws {
-        let document = try CSVFiles.inspect(sourceURL)
-        var didExchange = false
-        #expect(throws: FileError.self) {
-            try document.prepareForExcel(selection: 0, cache: unavailableCache) { fd, stage, name in
-                do { try update(fd, stage, name) }
-                catch { Issue.record(error); errno = EIO; return -1 }
-                let result = renameatx_np(fd, stage, fd, name, UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY))
-                didExchange = result == 0
-                return result
-            }
-        }
-        #expect(didExchange)
     }
 
     private func addACL(_ permissions: String) throws {

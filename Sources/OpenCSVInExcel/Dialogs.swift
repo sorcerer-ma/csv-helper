@@ -6,10 +6,10 @@ enum Dialogs {
     /// Presents a native modal dialog allowing the user to pick a text encoding
     /// for `file` while inspecting a live read-only preview for each candidate.
     ///
-    /// Confirming proceeds to convert the file to UTF-8 with BOM (updating the
-    /// original file in place when both the file and its containing folder are
-    /// writable, or opening a converted copy otherwise). Cancelling returns
-    /// `nil` without writing to disk.
+    /// Confirming writes UTF-8 with BOM directly back to the original file
+    /// (keeping a temporary backup until the write is verified), or opens a
+    /// UTF-8 BOM copy when the file or its folder is not writable. Cancelling
+    /// returns `nil` without writing to disk.
     ///
     /// - Parameters:
     ///   - file: The CSV file URL being opened.
@@ -25,11 +25,12 @@ enum Dialogs {
     }
 
     /// Presents a single concise native modal notice after Excel accepts an open
-    /// request for a batch of converted copies whose original files or
-    /// containing folders were not writable in place, reminding the user to
-    /// Save As if they make edits. Does nothing when `files` is empty.
+    /// request for converted UTF-8 BOM copies used because the original files or
+    /// their folders were not writable, confirming the originals remain untouched
+    /// and reminding the user to Save As for edits. Does nothing when `files` is
+    /// empty.
     ///
-    /// - Parameter files: Original CSV file URLs that were opened via converted copies.
+    /// - Parameter files: Original CSV file URLs opened via UTF-8 BOM copies.
     static func showReadOnlyCopies(files: [URL]) {
         guard !files.isEmpty else { return }
         activateApplication()
@@ -77,9 +78,9 @@ enum Dialogs {
     }
 
     /// Presents a native modal help dialog for direct app launches, explaining
-    /// Finder "Open With" usage, in-place UTF-8 BOM updates, pass-through for
-    /// files that already have a UTF-8 BOM, copy fallback when a file or its
-    /// folder is not writable, and no-write cancellation.
+    /// Finder "Open With" usage, direct UTF-8 BOM write-back with verified
+    /// temporary backup, pass-through for existing BOM files, copy fallback when
+    /// a file or its folder is not writable, and no-write cancellation.
     static func showHelp() {
         activateApplication()
 
@@ -999,8 +1000,8 @@ private enum L10n {
 
     static var chooseEncodingHint: String {
         isChinese
-            ? "请选择预览中文字与符号显示正常的编码。确认后会将原文件更新为 UTF-8（含 BOM）并在 Excel 中打开；若原文件或所在目录不可写则打开转换副本。点击「取消」不会写入或修改文件。"
-            : "Select the encoding that displays characters clearly above. Confirming updates the original file in place to UTF-8 with BOM and opens it in Excel, or opens a converted copy if the file or its folder is not writable. Cancelling writes nothing."
+            ? "请选择预览正常的编码。确认后会先做临时备份并直接写回原件为 UTF-8（含 BOM），验证成功后删除备份；仅文件或目录不可写时保留原件并打开副本。取消不写。"
+            : "Choose the encoding that looks right above. Confirming saves a temporary backup, writes UTF-8 with BOM directly back to the original, and removes the backup once verified; a copy opens only if the file or folder is not writable. Cancelling writes nothing."
     }
 
     static var cancelButtonAccessibilityHelp: String {
@@ -1011,8 +1012,8 @@ private enum L10n {
 
     static var confirmButtonAccessibilityHelp: String {
         isChinese
-            ? "按所选编码将原文件更新为 UTF-8（含 BOM）并在 Excel 中打开；若原文件或所在目录不可写则打开转换副本。"
-            : "Convert the original file in place to UTF-8 with BOM using the selected encoding and open it in Excel, or open a converted copy if the file or its folder is not writable."
+            ? "先做临时备份并直接写回原件为 UTF-8（含 BOM），验证成功后删除备份；仅文件或目录不可写时打开副本。"
+            : "Save a temporary backup, write UTF-8 with BOM directly back to the original, and remove the backup once verified; opens a copy only if the file or folder is not writable."
     }
 
     static var noEncodingsOption: String {
@@ -1074,22 +1075,22 @@ private enum L10n {
     static func readOnlyCopiesMessage(count: Int) -> String {
         if count == 1 {
             return isChinese
-                ? "由于原文件或所在目录不可写，无法原地更新为 UTF-8（含 BOM），已在 Excel 中打开转换后的副本。如需保留修改，请在 Excel 中另存为新文件。"
-                : "Because the original file or its folder is not writable, it could not be updated to UTF-8 with BOM in place, so a converted copy was opened in Excel. Use Save As in Excel to keep any edits."
+                ? "原文件或所在目录不可写，原件已保留，已在 Excel 中打开带 UTF-8 BOM 的副本。修改请另存。"
+                : "The file or its folder is not writable, so the original stays untouched and a UTF-8 BOM copy opened in Excel. Use Save As to keep edits."
         }
         return isChinese
-            ? "由于以下原文件或其所在目录不可写，无法原地更新为 UTF-8（含 BOM），已在 Excel 中打开转换后的副本。如需保留修改，请在 Excel 中另存为新文件。"
-            : "Because these original files or their folders are not writable, they could not be updated to UTF-8 with BOM in place, so converted copies were opened in Excel. Use Save As in Excel to keep any edits."
+            ? "原文件或所在目录不可写，原件均已保留，已在 Excel 中打开带 UTF-8 BOM 的副本。修改请另存。"
+            : "These files or their folders are not writable, so the originals stay untouched and UTF-8 BOM copies opened in Excel. Use Save As to keep edits."
     }
 
     static var readOnlyCopiesListAccessibilityLabel: String {
-        isChinese ? "已通过转换副本打开的原文件列表" : "Original files opened via converted copies"
+        isChinese ? "原件已保留并以转换副本打开的文件列表" : "Original files kept untouched and opened via converted copies"
     }
 
     static var readOnlyCopiesListAccessibilityHelp: String {
         isChinese
-            ? "原文件列表，可滚动或复制路径，按 Tab 键可切换到确认按钮。"
-            : "List of original files opened as copies. Scroll or copy paths, and press Tab to move to the OK button."
+            ? "以下原件未修改，已在 Excel 中打开带 UTF-8 BOM 的副本。可滚动或复制路径，按 Tab 键切到确认按钮。"
+            : "Original files kept untouched while UTF-8 BOM copies opened in Excel. Scroll or copy paths, and press Tab to move to OK."
     }
 
     // Error Alert
@@ -1152,7 +1153,7 @@ private enum L10n {
 
     static var helpFileBehaviorSectionBody: String {
         isChinese
-            ? "• 需转换编码时，打开前会将原文件就地更新为 UTF-8（含 BOM），便于 Excel 正确显示并直接保存。\n• 已有 UTF-8 BOM 的文件会原样打开，不做修改。\n• 若原文件或所在目录不可写且需转换，将在 Excel 中打开转换后的副本；如需保留修改请另存。\n• 在编码选择中点击「取消」不会写入或修改文件。"
-            : "• Files needing conversion are updated in place to UTF-8 with BOM before opening so Excel displays them cleanly and saves directly.\n• Files that already have a UTF-8 BOM open as-is without modification.\n• If a file or its folder is not writable and conversion is needed, a converted copy opens in Excel; use Save As to keep edits.\n• Cancelling encoding selection writes nothing."
+            ? "• 需转换时先做临时备份，再直接写回原件为 UTF-8（含 BOM），验证成功后删除备份。\n• 已有 UTF-8 BOM 的文件原样打开，不做修改。\n• 仅当文件或所在目录不可写时，保留原件并打开带 BOM 的副本；修改请另存。\n• 编码选择中点击「取消」不会写入文件。"
+            : "• Files needing conversion save a temporary backup, write UTF-8 with BOM directly back to the original, and remove the backup once verified.\n• Files that already have a UTF-8 BOM open as-is.\n• Only when a file or its folder is not writable does the original stay untouched with a UTF-8 BOM copy opened instead; use Save As for edits.\n• Cancelling encoding selection writes nothing."
     }
 }
