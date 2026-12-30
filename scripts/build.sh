@@ -14,9 +14,10 @@ if [[ ! "$version" =~ $version_pattern || "$#" -gt 1 ]]; then
     exit 2
 fi
 
-app_name='CSV Helper.app'
-archive="CSV-Helper-$version.zip"
+app_name='Open CSV in Excel.app'
+archive="Open-CSV-in-Excel-$version.zip"
 dist="$project/dist"
+icon="$project/Resources/AppIcon.icns"
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -71,7 +72,9 @@ verify_app() {
     [[ -d "$1" && ! -L "$1" ]] &&
         /usr/bin/codesign --verify --strict --all-architectures \
             -R='identifier "com.sorcerer-ma.csv-helper"' "$1" &&
-        [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$1/Contents/Info.plist")" == CSVHelper ]]
+        [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$1/Contents/Info.plist")" == CSVHelper &&
+           "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIconFile' "$1/Contents/Info.plist")" == AppIcon.icns &&
+           -f "$1/Contents/Resources/AppIcon.icns" && ! -L "$1/Contents/Resources/AppIcon.icns" ]]
 }
 
 verify_archive() {
@@ -90,15 +93,16 @@ verify_archive() {
                 ;;
             "$app_name/Contents/Info.plist"|"$app_name/Contents/MacOS/CSVHelper"|"$app_name/Contents/_CodeSignature/CodeResources")
                 ;;
-            "$app_name/Contents/Resources/LICENSE")
+            "$app_name/Contents/Resources/LICENSE"|"$app_name/Contents/Resources/AppIcon.icns")
                 mkdir -p "$extracted/Contents/Resources" || return 1
-                /usr/bin/unzip -p "$archive" "$member" > "$extracted/Contents/Resources/LICENSE" || return 1
+                /usr/bin/unzip -p "$archive" "$member" > "$extracted/Contents/Resources/${member##*/}" || return 1
                 ;;
             __MACOSX/|"__MACOSX/$app_name/"|"__MACOSX/$app_name/._Contents"|"__MACOSX/$app_name/Contents/"|\
             "__MACOSX/$app_name/Contents/._Info.plist"|"__MACOSX/$app_name/Contents/._MacOS"|"__MACOSX/$app_name/Contents/MacOS/"|\
             "__MACOSX/$app_name/Contents/MacOS/._CSVHelper"|"__MACOSX/$app_name/Contents/.__CodeSignature"|\
             "__MACOSX/$app_name/Contents/_CodeSignature/"|"__MACOSX/$app_name/Contents/_CodeSignature/._CodeResources"|\
-            "__MACOSX/$app_name/Contents/._Resources"|"__MACOSX/$app_name/Contents/Resources/"|"__MACOSX/$app_name/Contents/Resources/._LICENSE")
+            "__MACOSX/$app_name/Contents/._Resources"|"__MACOSX/$app_name/Contents/Resources/"|\
+            "__MACOSX/$app_name/Contents/Resources/._LICENSE"|"__MACOSX/$app_name/Contents/Resources/._AppIcon.icns")
                 ;;
             *) return 1 ;;
         esac
@@ -117,6 +121,7 @@ if [[ -n "$archive_identity" ]]; then
     verify_archive || fail "Refusing to replace an unrecognized archive: $dist/$archive"
 fi
 
+[[ -f "$icon" ]] || fail "Missing app icon: $icon"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 build_binary() (
@@ -139,7 +144,7 @@ else
 fi
 
 /bin/cp "$project/Info.plist" "$app/Contents/Info.plist"
-/bin/cp "$project/LICENSE" "$app/Contents/Resources/LICENSE"
+/bin/cp "$project/LICENSE" "$icon" "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"

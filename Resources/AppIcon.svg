@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1024"
+     height="1024"
+     viewBox="0 0 1024 1024"
+     fill="none">
+  <title>Open CSV in Excel App Icon</title>
+  <desc>Minimalist macOS squircle icon depicting a CSV document opening into a green spreadsheet grid.</desc>
+
+  <defs>
+    <!-- Authentic macOS continuous-curvature squircle (824x824 centered on 1024x1024 canvas) -->
+    <path id="squircle-shape"
+          d="M 328,100
+             L 696,100
+             C 848,100 924,176 924,328
+             L 924,696
+             C 924,848 848,924 696,924
+             L 328,924
+             C 176,924 100,848 100,696
+             L 100,328
+             C 100,176 176,100 328,100 Z"/>
+
+    <clipPath id="squircle-clip">
+      <use href="#squircle-shape"/>
+    </clipPath>
+
+    <!-- Base emerald tile gradients -->
+    <linearGradient id="tile-bg" x1="160" y1="100" x2="864" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#28BD72"/>
+      <stop offset="52%" stop-color="#179457"/>
+      <stop offset="100%" stop-color="#0D6A3E"/>
+    </linearGradient>
+
+    <radialGradient id="tile-top-glow" cx="512" cy="140" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9EFFC9" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#48D88E" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0A5431" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="tile-rim-stroke" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#052E1A" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Back CSV document gradients -->
+    <linearGradient id="doc-paper" x1="204" y1="196" x2="552" y2="656" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7FDFA"/>
+      <stop offset="100%" stop-color="#D4ECDF"/>
+    </linearGradient>
+
+    <linearGradient id="doc-fold" x1="464" y1="284" x2="520" y2="228" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B9DFCB"/>
+      <stop offset="55%" stop-color="#E4F5EC"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <linearGradient id="doc-fold-shadow" x1="507" y1="284" x2="507" y2="308" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A4F2E" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A4F2E" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Front spreadsheet card gradients -->
+    <linearGradient id="sheet-card" x1="344" y1="344" x2="824" y2="824" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F5FBF8"/>
+    </linearGradient>
+
+    <!-- Top-to-bottom header gradients for balanced optical lighting across columns -->
+    <linearGradient id="header-cell-accent" x1="440" y1="376" x2="440" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#179456"/>
+      <stop offset="100%" stop-color="#0E6F3F"/>
+    </linearGradient>
+
+    <linearGradient id="header-cell-main" x1="656" y1="376" x2="656" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27BD72"/>
+      <stop offset="100%" stop-color="#168F54"/>
+    </linearGradient>
+
+    <clipPath id="grid-clip">
+      <rect x="376" y="376" width="416" height="416" rx="24"/>
+    </clipPath>
+
+    <!-- Directional flow badge gradient -->
+    <linearGradient id="badge-fill" x1="274" y1="594" x2="404" y2="742" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#31D683"/>
+      <stop offset="100%" stop-color="#10844B"/>
+    </linearGradient>
+
+    <!-- Layered elevation shadows (kept strictly inside the 1024x1024 canvas margins) -->
+    <filter id="tile-shadow" x="-12%" y="-10%" width="124%" height="126%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#052616" flood-opacity="0.24"/>
+    </filter>
+
+    <filter id="doc-shadow" x="-20%" y="-18%" width="140%" height="142%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#052B19" flood-opacity="0.22"/>
+    </filter>
+
+    <filter id="sheet-shadow" x="-20%" y="-18%" width="140%" height="144%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#052A18" flood-opacity="0.30"/>
+    </filter>
+
+    <filter id="badge-shadow" x="-30%" y="-26%" width="160%" height="168%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#042415" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+
+  <!-- 1. macOS Squircle Base Tile -->
+  <g id="icon-tile" filter="url(#tile-shadow)">
+    <use href="#squircle-shape" fill="url(#tile-bg)"/>
+    <g clip-path="url(#squircle-clip)">
+      <use href="#squircle-shape" fill="url(#tile-top-glow)"/>
+      <!-- Subtle top rim light & bottom depth stroke -->
+      <use href="#squircle-shape" fill="none" stroke="url(#tile-rim-stroke)" stroke-width="5"/>
+    </g>
+  </g>
+
+  <!-- 2. Back-Left CSV Source Document (dog-eared page with delimited row bars) -->
+  <g id="csv-document" filter="url(#doc-shadow)">
+    <!-- Page body with folded top-right corner -->
+    <path d="M 242,196
+             L 462,196
+             L 552,286
+             L 552,618
+             C 552,639 535,656 514,656
+             L 242,656
+             C 221,656 204,639 204,618
+             L 204,234
+             C 204,213 221,196 242,196 Z"
+          fill="url(#doc-paper)"/>
+
+    <!-- Soft fold cast shadow onto page -->
+    <path d="M 464,284 L 552,284 L 552,308 L 480,308 C 470,308 464,299 464,284 Z"
+          fill="url(#doc-fold-shadow)"/>
+
+    <!-- Folded dog-ear corner -->
+    <path d="M 462,196
+             L 552,286
+             L 484,286
+             C 472,286 462,276 462,264
+             Z"
+          fill="url(#doc-fold)"/>
+
+    <!-- Bold geometric CSV delimited rows (cleanly composed around the foreground card; no tiny text) -->
+    <g id="csv-delimited-rows">
+      <!-- Row 1 (above spreadsheet card) -->
+      <rect x="244" y="256" width="96" height="24" rx="12" fill="#5CA480"/>
+      <circle cx="362" cy="268" r="12" fill="#2A8C5D"/>
+      <rect x="392" y="256" width="54" height="24" rx="12" fill="#76B696"/>
+      <!-- Row 2 (cleanly clears spreadsheet card top at y=344) -->
+      <rect x="244" y="302" width="76" height="24" rx="12" fill="#72B392"/>
+      <circle cx="342" cy="314" r="12" fill="#419B6F"/>
+      <rect x="372" y="302" width="80" height="24" rx="12" fill="#84C0A2"/>
+      <!-- Rows 3-5 (visible left strip alongside card, never clipped mid-pill) -->
+      <rect x="244" y="366" width="74" height="24" rx="12" fill="#7AB898"/>
+      <rect x="244" y="416" width="60" height="24" rx="12" fill="#8AC3A6"/>
+      <rect x="244" y="466" width="70" height="24" rx="12" fill="#98CCB1"/>
+    </g>
+  </g>
+
+  <!-- 3. Front-Right Elevated Green Spreadsheet Card -->
+  <g id="spreadsheet-card" filter="url(#sheet-shadow)">
+    <!-- Pure white elevated card base -->
+    <rect x="344" y="344" width="480" height="480" rx="54" fill="url(#sheet-card)"/>
+    <!-- Subtle crisp inner rim -->
+    <rect x="346" y="346" width="476" height="476" rx="52"
+          fill="none"
+          stroke="#FFFFFF"
+          stroke-opacity="0.95"
+          stroke-width="3"/>
+
+    <!-- Structured 3x3 spreadsheet grid with bold emerald header & legible small-size cell contrast -->
+    <g id="spreadsheet-grid" clip-path="url(#grid-clip)">
+      <!-- Header Row -->
+      <rect x="376" y="376" width="128" height="112" rx="14" fill="url(#header-cell-accent)"/>
+      <rect x="520" y="376" width="128" height="112" rx="14" fill="url(#header-cell-main)"/>
+      <rect x="664" y="376" width="128" height="112" rx="14" fill="url(#header-cell-main)"/>
+
+      <!-- Data Row 1 -->
+      <rect x="376" y="504" width="128" height="136" rx="14" fill="#AEE4C7"/>
+      <rect x="520" y="504" width="128" height="136" rx="14" fill="#CFEEDC"/>
+      <rect x="664" y="504" width="128" height="136" rx="14" fill="#CFEEDC"/>
+
+      <!-- Data Row 2 -->
+      <rect x="376" y="656" width="128" height="136" rx="14" fill="#BBE9D0"/>
+      <rect x="520" y="656" width="128" height="136" rx="14" fill="#DCF4E6"/>
+      <rect x="664" y="656" width="128" height="136" rx="14" fill="#DCF4E6"/>
+    </g>
+  </g>
+
+  <!-- 4. Directional Flow Badge (CSV Document -> Green Spreadsheet) -->
+  <g id="open-flow-badge" filter="url(#badge-shadow)">
+    <!-- Crisp white separation halo -->
+    <circle cx="338" cy="668" r="96" fill="#FFFFFF"/>
+    <!-- Luminous emerald disc -->
+    <circle cx="338" cy="668" r="80" fill="url(#badge-fill)"/>
+    <!-- Bold geometric right arrow -->
+    <path d="M 300,668 L 374,668 M 344,636 L 376,668 L 344,700"
+          stroke="#FFFFFF"
+          stroke-width="22"
+          stroke-linecap="round"
+          stroke-linejoin="round"/>
+  </g>
+</svg>

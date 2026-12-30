@@ -82,7 +82,7 @@ enum Dialogs {
     // MARK: - Help Dialog Content
 
     private static func makeHelpAccessoryView() -> NSView {
-        let width: CGFloat = 390
+        let width: CGFloat = 420
         let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
 
         let stack = NSStackView()
@@ -849,7 +849,7 @@ private enum L10n {
 
     // Error Alert
     static var errorWindowTitle: String {
-        isChinese ? "CSVHelper — 错误" : "CSVHelper — Error"
+        isChinese ? "Open CSV in Excel — 错误" : "Open CSV in Excel — Error"
     }
 
     static func errorTitle(for file: URL?) -> String {
@@ -878,17 +878,17 @@ private enum L10n {
 
     // Direct Launch Help
     static var helpWindowTitle: String {
-        isChinese ? "CSVHelper 使用说明" : "How to Use CSVHelper"
+        isChinese ? "Open CSV in Excel 使用说明" : "How to Use Open CSV in Excel"
     }
 
     static var helpTitle: String {
-        isChinese ? "CSVHelper 使用说明" : "How to Use CSVHelper"
+        isChinese ? "Open CSV in Excel 使用说明" : "How to Use Open CSV in Excel"
     }
 
     static var helpSubtitle: String {
         isChinese
-            ? "请从 Finder 通过「打开方式」使用 CSVHelper 处理 CSV 文件。"
-            : "Open CSV files with CSVHelper from Finder’s Open With menu."
+            ? "请从 Finder 通过「打开方式」使用 Open CSV in Excel 打开 CSV 文件。"
+            : "Use Finder’s Open With menu to open CSV files with Open CSV in Excel."
     }
 
     static var helpFinderSectionTitle: String {
@@ -897,8 +897,8 @@ private enum L10n {
 
     static var helpFinderSectionBody: String {
         isChinese
-            ? "1. 在 Finder 中右键点击 .csv 文件，选择「打开方式」→「CSVHelper」，或将文件拖放到 CSVHelper 图标上。\n2. 如需设为默认方式：选中任意 .csv 文件，按 ⌘I 打开「显示简介」，在「打开方式」中选择「CSVHelper」，再点击「全部更改…」。"
-            : "1. Control-click a .csv file in Finder and choose Open With → CSVHelper, or drag the file onto the CSVHelper icon.\n2. To set as default: select a .csv file, press ⌘I (Get Info), choose CSVHelper under Open with, and click Change All…."
+            ? "1. 在 Finder 中右键点击 .csv 文件，选择「打开方式」→「Open CSV in Excel」，或将文件拖放到 Open CSV in Excel 图标上。\n2. 如需设为默认方式：选中任意 .csv 文件，按 ⌘I 打开「显示简介」，在「打开方式」中选择「Open CSV in Excel」，再点击「全部更改…」。"
+            : "1. Control-click a .csv file in Finder and choose Open With → Open CSV in Excel, or drag the file onto the Open CSV in Excel icon.\n2. To set as default: select a .csv file, press ⌘I (Get Info), choose Open CSV in Excel under Open with, and click Change All…."
     }
 
     static var helpCopySectionTitle: String {

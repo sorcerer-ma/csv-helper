@@ -21,6 +21,7 @@ jobs:
       - name: Check build failure handling
         run: scripts/test-build.sh
       - name: Build and verify the app and ZIP
+        id: package
         env:
           CSV_HELPER_UNIVERSAL: '1'
         run: |
@@ -28,6 +29,7 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
             [[ -n "$version" ]] || exit 2
             scripts/build.sh "$version"
+            printf 'archive=dist/Open-CSV-in-Excel-%s.zip\n' "$version" >> "$GITHUB_OUTPUT"
           else
             scripts/build.sh
           fi
@@ -35,8 +37,8 @@ jobs:
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: csv-helper-release
-          path: dist/CSV-Helper-*.zip
+          name: open-csv-in-excel-release
+          path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
 
   release:
@@ -48,12 +50,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: csv-helper-release
+          name: open-csv-in-excel-release
       - name: Publish the app
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" "CSV-Helper-$version.zip" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "CSV Helper $GITHUB_REF_NAME" \
-            --notes 'Universal macOS app. Ad-hoc signed, without Apple notarization.'
+          gh release create "$GITHUB_REF_NAME" "Open-CSV-in-Excel-$version.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Open CSV in Excel $GITHUB_REF_NAME" \
+            --notes 'Opens CSV files in Microsoft Excel for Mac. Universal build, ad-hoc signed, without Apple notarization.'

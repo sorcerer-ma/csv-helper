@@ -7,12 +7,16 @@ trap 'rm -rf "$fixture"' EXIT
 sample="$fixture/project"
 baseline="$fixture/original-dist"
 version=9.9.9
-app_name='CSV Helper.app'
-archive="CSV-Helper-$version.zip"
-mkdir -p "$sample/scripts" "$fixture/bin" "$fixture/swift-output" \
-    "$baseline/$app_name/Contents/MacOS"
+app_name='Open CSV in Excel.app'
+archive="Open-CSV-in-Excel-$version.zip"
+mkdir -p "$sample/scripts" "$sample/Resources" "$fixture/bin" "$fixture/swift-output" \
+    "$baseline/$app_name/Contents/MacOS" "$baseline/$app_name/Contents/Resources" "$baseline/CSV Helper.app"
 /bin/cp "$project/scripts/build.sh" "$sample/scripts/build.sh"
 /bin/cp "$project/Info.plist" "$project/LICENSE" "$sample/"
+/bin/cp "$project/Resources/AppIcon.icns" "$sample/Resources/AppIcon.icns"
+/bin/cp "$sample/LICENSE" "$sample/Resources/AppIcon.icns" "$baseline/$app_name/Contents/Resources/"
+printf 'previously named app\n' > "$baseline/CSV Helper.app/sentinel"
+printf 'previously named ZIP\n' > "$baseline/CSV-Helper-0.1.0.zip"
 /bin/cp "$sample/Info.plist" "$baseline/$app_name/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$baseline/$app_name/Contents/Info.plist"
 # A failed Swift build can leave an executable behind from an earlier build.
@@ -157,7 +161,26 @@ for attempt in first second; do
     fi
     /usr/bin/unzip -p "$sample/dist/$archive" "$app_name/Contents/Resources/LICENSE" > "$fixture/archived-license"
     /usr/bin/cmp "$project/LICENSE" "$fixture/archived-license"
+    /usr/bin/unzip -p "$sample/dist/$archive" "$app_name/Contents/Resources/AppIcon.icns" > "$fixture/archived-icon"
+    /usr/bin/cmp "$project/Resources/AppIcon.icns" "$fixture/archived-icon"
 done
+/usr/bin/diff -r "$baseline/CSV Helper.app" "$sample/dist/CSV Helper.app"
+/usr/bin/cmp "$baseline/CSV-Helper-0.1.0.zip" "$sample/dist/CSV-Helper-0.1.0.zip"
 /usr/bin/ditto -x -k "$sample/dist/$archive" "$fixture/unpacked"
 /usr/bin/codesign --verify --strict --all-architectures "$fixture/unpacked/$app_name"
-printf 'Passed signed LICENSE and replacement of previous build outputs\n'
+printf 'modified icon\n' >> "$fixture/unpacked/$app_name/Contents/Resources/AppIcon.icns"
+if /usr/bin/codesign --verify --strict --all-architectures "$fixture/unpacked/$app_name" 2>/dev/null; then
+    printf 'Modified icon passed signature verification\n' >&2
+    exit 1
+fi
+printf 'Passed signed LICENSE, signed icon, and repeated builds with legacy outputs preserved\n'
+
+/bin/mv "$sample/dist/$archive" "$fixture/signed.zip"
+mkdir "$fixture/with-extra"
+/usr/bin/ditto "$sample/dist/$app_name" "$fixture/with-extra/$app_name"
+printf 'preserve this extra file\n' > "$fixture/with-extra/unrelated.txt"
+/usr/bin/ditto -c -k --sequesterRsrc "$fixture/with-extra" "$sample/dist/$archive"
+/bin/cp "$sample/dist/$archive" "$fixture/with-extra.zip"
+assert_rejected
+/usr/bin/cmp "$fixture/with-extra.zip" "$sample/dist/$archive"
+printf 'Passed ZIP whitelist rejection with a signed app and an unrelated member\n'
