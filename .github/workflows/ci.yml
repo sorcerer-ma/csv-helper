@@ -1,0 +1,59 @@
+name: Test, build and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run the Swift test suite
+        run: swift test --disable-xctest
+      - name: Check build failure handling
+        run: scripts/test-build.sh
+      - name: Build and verify the app and ZIP
+        env:
+          CSV_HELPER_UNIVERSAL: '1'
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            [[ -n "$version" ]] || exit 2
+            scripts/build.sh "$version"
+          else
+            scripts/build.sh
+          fi
+      - name: Upload the release ZIP
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: csv-helper-release
+          path: dist/CSV-Helper-*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: csv-helper-release
+      - name: Publish the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" "CSV-Helper-$version.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "CSV Helper $GITHUB_REF_NAME" \
+            --notes 'Universal macOS app. Ad-hoc signed, without Apple notarization.'

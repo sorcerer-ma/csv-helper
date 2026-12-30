@@ -1,0 +1,163 @@
+#!/bin/bash
+set -euo pipefail
+
+project="$(cd "$(dirname "$0")/.." && pwd)"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/csv-helper-build-test.XXXXXXXX")"
+trap 'rm -rf "$fixture"' EXIT
+sample="$fixture/project"
+baseline="$fixture/original-dist"
+version=9.9.9
+app_name='CSV Helper.app'
+archive="CSV-Helper-$version.zip"
+mkdir -p "$sample/scripts" "$fixture/bin" "$fixture/swift-output" \
+    "$baseline/$app_name/Contents/MacOS"
+/bin/cp "$project/scripts/build.sh" "$sample/scripts/build.sh"
+/bin/cp "$project/Info.plist" "$project/LICENSE" "$sample/"
+/bin/cp "$sample/Info.plist" "$baseline/$app_name/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$baseline/$app_name/Contents/Info.plist"
+# A failed Swift build can leave an executable behind from an earlier build.
+/bin/cp /usr/bin/true "$fixture/swift-output/CSVHelper"
+/bin/cp /usr/bin/true "$baseline/$app_name/Contents/MacOS/CSVHelper"
+/usr/bin/codesign --force --sign - --timestamp=none "$baseline/$app_name"
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$baseline/$app_name" "$baseline/$archive"
+/usr/bin/ditto "$baseline" "$sample/dist"
+
+cat > "$fixture/bin/swift" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+phase=build
+architecture=native
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        --arch) architecture="$2"; shift ;;
+        --show-bin-path) phase=path ;;
+    esac
+    shift
+done
+call="$architecture:$phase"
+printf '%s\n' "$call" >> "$CSV_HELPER_TEST_CALLS"
+if [[ "$phase" == path ]]; then
+    # Even a stale path printed before an error must never reach the packager.
+    printf '%s\n' "$CSV_HELPER_TEST_OUTPUT"
+    if [[ -n "${CSV_HELPER_TEST_REDIRECT_DIST:-}" ]]; then
+        mv dist previous-dist
+        ln -s "$CSV_HELPER_TEST_REDIRECT_DIST" dist
+    fi
+fi
+if [[ "$call" == "$CSV_HELPER_TEST_FAILURE" ]]; then
+    if [[ "$phase" == build ]]; then exit 27; fi
+    exit 28
+fi
+MOCK
+chmod +x "$fixture/bin/swift"
+
+assert_failure() {
+    local universal="$1" failure="$2" expected="$3"
+    shift 3
+    local calls="$fixture/calls" log="$fixture/build.log" status=0
+    local app="$sample/dist/$app_name" zip="$sample/dist/$archive"
+    local original_ids
+    original_ids="$(/usr/bin/stat -f '%i:%m' "$app" "$zip")"
+
+    : > "$calls"
+    PATH="$fixture/bin:$PATH" CSV_HELPER_UNIVERSAL="$universal" \
+        CSV_HELPER_TEST_FAILURE="$failure" CSV_HELPER_TEST_CALLS="$calls" \
+        CSV_HELPER_TEST_OUTPUT="$fixture/swift-output" \
+        /bin/bash "$sample/scripts/build.sh" "$version" > "$log" 2>&1 || status=$?
+
+    if [[ "$status" != "$expected" ]]; then
+        printf 'Expected status %s for %s (universal=%s), got %s\n' \
+            "$expected" "$failure" "$universal" "$status" >&2
+        /bin/cat "$log" >&2
+        exit 1
+    fi
+    /usr/bin/diff -u <(printf '%s\n' "$@") "$calls"
+    /usr/bin/diff -r "$baseline" "$sample/dist"
+    if [[ "$(/usr/bin/stat -f '%i:%m' "$app" "$zip")" != "$original_ids" ]]; then
+        printf 'Existing artifacts changed after %s (universal=%s)\n' "$failure" "$universal" >&2
+        exit 1
+    fi
+    printf 'Passed %s (universal=%s)\n' "$failure" "$universal"
+}
+
+assert_failure 0 native:build 27 native:build
+assert_failure 0 native:path 28 native:build native:path
+assert_failure 1 arm64:build 27 arm64:build
+assert_failure 1 arm64:path 28 arm64:build arm64:path
+assert_failure 1 x86_64:build 27 arm64:build arm64:path x86_64:build
+assert_failure 1 x86_64:path 28 arm64:build arm64:path x86_64:build x86_64:path
+
+# Early rejections must leave unrelated items untouched and never run Swift.
+run_build() {
+    : > "$fixture/calls"
+    PATH="$fixture/bin:$PATH" CSV_HELPER_UNIVERSAL=0 CSV_HELPER_TEST_FAILURE=none \
+        CSV_HELPER_TEST_CALLS="$fixture/calls" CSV_HELPER_TEST_OUTPUT="$fixture/swift-output" \
+        /bin/bash "$sample/scripts/build.sh" "$version" > "$fixture/build.log" 2>&1
+}
+
+assert_rejected() {
+    if run_build; then
+        /bin/cat "$fixture/build.log" >&2
+        printf 'Protected output was accepted\n' >&2
+        exit 1
+    fi
+    [[ ! -s "$fixture/calls" ]]
+}
+
+/bin/mv "$sample/dist" "$fixture/known-outputs"
+mkdir -p "$fixture/foreign/$app_name"
+printf 'unrelated app\n' > "$fixture/foreign/$app_name/sentinel"
+printf 'unrelated ZIP\n' > "$fixture/foreign/$archive"
+ln -s "$fixture/foreign" "$sample/dist"
+assert_rejected
+[[ -L "$sample/dist" ]]
+[[ "$(/bin/cat "$fixture/foreign/$app_name/sentinel")" == 'unrelated app' ]]
+[[ "$(/bin/cat "$fixture/foreign/$archive")" == 'unrelated ZIP' ]]
+printf 'Passed existing dist symlink rejection\n'
+
+/bin/rm "$sample/dist"
+/bin/mv "$fixture/known-outputs" "$sample/dist"
+/bin/mv "$sample/dist/$app_name" "$fixture/previous-app"
+mkdir "$sample/dist/$app_name"
+printf 'unrelated app\n' > "$sample/dist/$app_name/sentinel"
+assert_rejected
+[[ "$(/bin/cat "$sample/dist/$app_name/sentinel")" == 'unrelated app' ]]
+/usr/bin/cmp "$baseline/$archive" "$sample/dist/$archive"
+printf 'Passed unrelated App rejection\n'
+
+/bin/rm -r "$sample/dist/$app_name"
+/bin/mv "$fixture/previous-app" "$sample/dist/$app_name"
+/bin/mv "$sample/dist/$archive" "$fixture/previous-archive"
+printf 'unrelated file\n' > "$fixture/notes.txt"
+/usr/bin/ditto -c -k --keepParent "$fixture/notes.txt" "$sample/dist/$archive"
+/bin/cp "$sample/dist/$archive" "$fixture/unrelated.zip"
+assert_rejected
+/usr/bin/cmp "$fixture/unrelated.zip" "$sample/dist/$archive"
+/usr/bin/diff -r "$baseline/$app_name" "$sample/dist/$app_name"
+printf 'Passed unrelated ZIP rejection\n'
+
+/bin/rm "$sample/dist/$archive"
+/bin/mv "$fixture/previous-archive" "$sample/dist/$archive"
+if CSV_HELPER_TEST_REDIRECT_DIST="$fixture/foreign" run_build; then
+    printf 'Changed output directory was accepted\n' >&2
+    exit 1
+fi
+/usr/bin/diff -u <(printf '%s\n' native:build native:path) "$fixture/calls"
+/usr/bin/diff -r "$baseline" "$sample/previous-dist"
+[[ "$(/bin/cat "$fixture/foreign/$app_name/sentinel")" == 'unrelated app' ]]
+[[ "$(/bin/cat "$fixture/foreign/$archive")" == 'unrelated ZIP' ]]
+printf 'Passed mid-build dist replacement rejection\n'
+
+/bin/rm "$sample/dist"
+/bin/mv "$sample/previous-dist" "$sample/dist"
+for attempt in first second; do
+    if ! run_build; then
+        /bin/cat "$fixture/build.log" >&2
+        exit 1
+    fi
+    /usr/bin/unzip -p "$sample/dist/$archive" "$app_name/Contents/Resources/LICENSE" > "$fixture/archived-license"
+    /usr/bin/cmp "$project/LICENSE" "$fixture/archived-license"
+done
+/usr/bin/ditto -x -k "$sample/dist/$archive" "$fixture/unpacked"
+/usr/bin/codesign --verify --strict --all-architectures "$fixture/unpacked/$app_name"
+printf 'Passed signed LICENSE and replacement of previous build outputs\n'
