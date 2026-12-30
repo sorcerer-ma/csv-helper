@@ -25,7 +25,7 @@ public enum CSVEncoding {
         }
     }
 
-    private static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
+    static let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
 
     public static func candidates(for bytes: Data) throws -> [Candidate] {
         if bytes.starts(with: [0x00, 0x00, 0xFE, 0xFF])

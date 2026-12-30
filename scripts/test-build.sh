@@ -101,7 +101,7 @@ run_build() {
     : > "$fixture/calls"
     PATH="$fixture/bin:$PATH" OPEN_CSV_IN_EXCEL_UNIVERSAL=0 OPEN_CSV_IN_EXCEL_TEST_FAILURE=none \
         OPEN_CSV_IN_EXCEL_TEST_CALLS="$fixture/calls" OPEN_CSV_IN_EXCEL_TEST_OUTPUT="$fixture/swift-output" \
-        /bin/bash "$sample/scripts/build.sh" "$version" > "$fixture/build.log" 2>&1
+        /bin/bash "$sample/scripts/build.sh" "${1-$version}" > "$fixture/build.log" 2>&1
 }
 
 assert_rejected() {
@@ -240,3 +240,18 @@ fi
 /usr/bin/cmp "$fixture/foreign-plist" "$foreign_plist"
 /usr/bin/cmp "$fixture/signed.zip" "$sample/dist/$archive"
 printf 'Passed rejection of a signed legacy-shaped app with a different bundle ID\n'
+
+# Verify the project's current default separately from the historical upgrade fixture.
+/bin/rm -r "$sample/dist/$app_name"
+/bin/mv "$fixture/current-app" "$sample/dist/$app_name"
+if ! run_build ""; then
+    /bin/cat "$fixture/build.log" >&2
+    exit 1
+fi
+project_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$project/Info.plist")"
+project_archive="$sample/dist/Open-CSV-in-Excel-$project_version.zip"
+/usr/bin/unzip -p "$project_archive" "$app_name/Contents/Info.plist" > "$fixture/archived-plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    [[ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$fixture/archived-plist")" == "$project_version" ]]
+done
+printf 'Passed current default version packaging (%s)\n' "$project_version"

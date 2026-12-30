@@ -6,6 +6,11 @@ enum Dialogs {
     /// Presents a native modal dialog allowing the user to pick a text encoding
     /// for `file` while inspecting a live read-only preview for each candidate.
     ///
+    /// Confirming proceeds to convert the file to UTF-8 with BOM (updating the
+    /// original file in place when both the file and its containing folder are
+    /// writable, or opening a converted copy otherwise). Cancelling returns
+    /// `nil` without writing to disk.
+    ///
     /// - Parameters:
     ///   - file: The CSV file URL being opened.
     ///   - previews: Ordered candidate encodings and their decoded preview text.
@@ -17,6 +22,34 @@ enum Dialogs {
         activateApplication()
         let controller = EncodingDialogController(file: file, previews: previews)
         return controller.runModal()
+    }
+
+    /// Presents a single concise native modal notice after Excel accepts an open
+    /// request for a batch of converted copies whose original files or
+    /// containing folders were not writable in place, reminding the user to
+    /// Save As if they make edits. Does nothing when `files` is empty.
+    ///
+    /// - Parameter files: Original CSV file URLs that were opened via converted copies.
+    static func showReadOnlyCopies(files: [URL]) {
+        guard !files.isEmpty else { return }
+        activateApplication()
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L10n.readOnlyCopiesTitle(count: files.count)
+        alert.informativeText = L10n.readOnlyCopiesMessage(count: files.count)
+        alert.accessoryView = makeReadOnlyCopiesAccessoryView(files: files)
+
+        let okButton = alert.addButton(withTitle: L10n.okButtonTitle)
+        okButton.keyEquivalent = "\r"
+        okButton.setAccessibilityLabel(L10n.okButtonTitle)
+
+        alert.layout()
+        alert.window.title = L10n.readOnlyCopiesWindowTitle
+        alert.window.setAccessibilityIdentifier("OpenCSVInExcel.ReadOnlyCopiesAlert")
+        alert.window.setAccessibilityLabel(alert.messageText)
+
+        _ = alert.runModal()
     }
 
     /// Presents a native modal error alert describing a failure.
@@ -44,7 +77,9 @@ enum Dialogs {
     }
 
     /// Presents a native modal help dialog for direct app launches, explaining
-    /// Finder "Open With" usage and save-as-copy behavior.
+    /// Finder "Open With" usage, in-place UTF-8 BOM updates, pass-through for
+    /// files that already have a UTF-8 BOM, copy fallback when a file or its
+    /// folder is not writable, and no-write cancellation.
     static func showHelp() {
         activateApplication()
 
@@ -79,10 +114,171 @@ enum Dialogs {
         }
     }
 
+    // MARK: - Read-Only Copies Accessory Content
+
+    private static func makeReadOnlyCopiesAccessoryView(files: [URL]) -> NSView {
+        let width: CGFloat = 410
+        let minHeight: CGFloat = 44
+        let maxHeight: CGFloat = 156
+        let inset = NSSize(width: 10, height: 8)
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: maxHeight))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .bezelBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.focusRingType = .default
+
+        let contentWidth = max(1, scrollView.contentSize.width)
+        let textView = ReadOnlyPreviewTextView(
+            frame: NSRect(x: 0, y: 0, width: contentWidth, height: maxHeight)
+        )
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = true
+        textView.importsGraphics = false
+        textView.allowsUndo = false
+        textView.usesFindBar = false
+        textView.drawsBackground = true
+        textView.backgroundColor = .textBackgroundColor
+        textView.textContainerInset = inset
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(
+            width: max(1, contentWidth - inset.width * 2),
+            height: CGFloat.greatestFiniteMagnitude
+        )
+
+        let formattedList = makeReadOnlyCopiesAttributedList(files: files)
+        textView.textStorage?.setAttributedString(formattedList)
+
+        let measuredHeight: CGFloat
+        if let layoutManager = textView.layoutManager,
+           let textContainer = textView.textContainer {
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            measuredHeight = ceil(usedRect.height) + inset.height * 2 + 4
+        } else {
+            measuredHeight = maxHeight
+        }
+
+        let finalHeight = min(max(measuredHeight, minHeight), maxHeight)
+        scrollView.frame = NSRect(x: 0, y: 0, width: width, height: finalHeight)
+        scrollView.documentView = textView
+
+        let finalContentSize = scrollView.contentSize
+        textView.minSize = NSSize(width: 0, height: finalContentSize.height)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.setFrameSize(
+            NSSize(
+                width: finalContentSize.width,
+                height: max(measuredHeight, finalContentSize.height)
+            )
+        )
+        if let layoutManager = textView.layoutManager,
+           let textContainer = textView.textContainer {
+            layoutManager.ensureLayout(for: textContainer)
+            let finalUsed = ceil(layoutManager.usedRect(for: textContainer).height) + inset.height * 2 + 4
+            textView.setFrameSize(
+                NSSize(
+                    width: finalContentSize.width,
+                    height: max(finalUsed, finalContentSize.height)
+                )
+            )
+        }
+
+        textView.scroll(NSPoint.zero)
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        scrollView.setAccessibilityLabel(L10n.readOnlyCopiesListAccessibilityLabel)
+        textView.setAccessibilityLabel(L10n.readOnlyCopiesListAccessibilityLabel)
+        textView.setAccessibilityHelp(L10n.readOnlyCopiesListAccessibilityHelp)
+        textView.setAccessibilityIdentifier("OpenCSVInExcel.ReadOnlyCopiesFileList")
+
+        return scrollView
+    }
+
+    private static func makeReadOnlyCopiesAttributedList(files: [URL]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let nameFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        let pathFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize - 1, weight: .regular)
+
+        let singleNameParagraph = NSMutableParagraphStyle()
+        singleNameParagraph.lineBreakMode = .byCharWrapping
+        singleNameParagraph.paragraphSpacing = 2
+
+        let singlePathParagraph = NSMutableParagraphStyle()
+        singlePathParagraph.lineBreakMode = .byCharWrapping
+
+        let listItemParagraph = NSMutableParagraphStyle()
+        listItemParagraph.lineBreakMode = .byWordWrapping
+        listItemParagraph.headIndent = 12
+        listItemParagraph.paragraphSpacing = 4
+
+        for (index, file) in files.enumerated() {
+            let name = L10n.displayFileName(for: file)
+            let parentPath = (file.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+
+            if index > 0 {
+                result.append(NSAttributedString(string: "\n"))
+            }
+
+            if files.count == 1 {
+                result.append(NSAttributedString(
+                    string: name,
+                    attributes: [
+                        .font: nameFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: singleNameParagraph,
+                    ]
+                ))
+                if !parentPath.isEmpty {
+                    result.append(NSAttributedString(
+                        string: "\n\(parentPath)",
+                        attributes: [
+                            .font: pathFont,
+                            .foregroundColor: NSColor.secondaryLabelColor,
+                            .paragraphStyle: singlePathParagraph,
+                        ]
+                    ))
+                }
+            } else {
+                result.append(NSAttributedString(
+                    string: "• \(name)",
+                    attributes: [
+                        .font: nameFont,
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: listItemParagraph,
+                    ]
+                ))
+                if !parentPath.isEmpty {
+                    result.append(NSAttributedString(
+                        string: " — \(parentPath)",
+                        attributes: [
+                            .font: pathFont,
+                            .foregroundColor: NSColor.secondaryLabelColor,
+                            .paragraphStyle: listItemParagraph,
+                        ]
+                    ))
+                }
+            }
+        }
+
+        return result
+    }
+
     // MARK: - Help Dialog Content
 
     private static func makeHelpAccessoryView() -> NSView {
-        let width: CGFloat = 420
+        let width: CGFloat = 440
         let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
 
         let stack = NSStackView()
@@ -101,16 +297,16 @@ enum Dialogs {
         separator.translatesAutoresizingMaskIntoConstraints = false
         separator.boxType = .separator
 
-        let copySection = makeHelpSection(
-            symbolName: "doc.on.doc",
-            title: L10n.helpCopySectionTitle,
-            body: L10n.helpCopySectionBody,
+        let behaviorSection = makeHelpSection(
+            symbolName: "square.and.pencil",
+            title: L10n.helpFileBehaviorSectionTitle,
+            body: L10n.helpFileBehaviorSectionBody,
             totalWidth: width
         )
 
         stack.addArrangedSubview(openSection)
         stack.addArrangedSubview(separator)
-        stack.addArrangedSubview(copySection)
+        stack.addArrangedSubview(behaviorSection)
 
         container.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -204,7 +400,7 @@ private final class EncodingDialogController: NSObject, NSWindowDelegate {
         self.file = file
         self.previews = previews
 
-        let initialRect = NSRect(x: 0, y: 0, width: 580, height: 420)
+        let initialRect = NSRect(x: 0, y: 0, width: 580, height: 450)
         self.panel = EncodingModalPanel(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .resizable],
@@ -256,7 +452,7 @@ private final class EncodingDialogController: NSObject, NSWindowDelegate {
 
     private func configurePanel() {
         panel.title = L10n.chooseEncodingWindowTitle
-        panel.minSize = NSSize(width: 480, height: 340)
+        panel.minSize = NSSize(width: 480, height: 365)
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.isFloatingPanel = false
@@ -545,8 +741,10 @@ private final class EncodingDialogController: NSObject, NSWindowDelegate {
         previewTextView.setAccessibilityIdentifier("OpenCSVInExcel.PreviewTextView")
 
         cancelButton.setAccessibilityLabel(L10n.cancelButtonTitle)
+        cancelButton.setAccessibilityHelp(L10n.cancelButtonAccessibilityHelp)
         cancelButton.setAccessibilityIdentifier("OpenCSVInExcel.CancelButton")
         confirmButton.setAccessibilityLabel(L10n.confirmButtonTitle)
+        confirmButton.setAccessibilityHelp(L10n.confirmButtonAccessibilityHelp)
         confirmButton.setAccessibilityIdentifier("OpenCSVInExcel.ConfirmButton")
     }
 
@@ -801,8 +999,20 @@ private enum L10n {
 
     static var chooseEncodingHint: String {
         isChinese
-            ? "请选择上方预览中文字与符号显示正常的编码。"
-            : "Select the encoding that displays characters clearly in the preview above."
+            ? "请选择预览中文字与符号显示正常的编码。确认后会将原文件更新为 UTF-8（含 BOM）并在 Excel 中打开；若原文件或所在目录不可写则打开转换副本。点击「取消」不会写入或修改文件。"
+            : "Select the encoding that displays characters clearly above. Confirming updates the original file in place to UTF-8 with BOM and opens it in Excel, or opens a converted copy if the file or its folder is not writable. Cancelling writes nothing."
+    }
+
+    static var cancelButtonAccessibilityHelp: String {
+        isChinese
+            ? "取消打开，不会写入或修改原文件。"
+            : "Cancel without writing or modifying the file."
+    }
+
+    static var confirmButtonAccessibilityHelp: String {
+        isChinese
+            ? "按所选编码将原文件更新为 UTF-8（含 BOM）并在 Excel 中打开；若原文件或所在目录不可写则打开转换副本。"
+            : "Convert the original file in place to UTF-8 with BOM using the selected encoding and open it in Excel, or open a converted copy if the file or its folder is not writable."
     }
 
     static var noEncodingsOption: String {
@@ -845,6 +1055,41 @@ private enum L10n {
         isChinese
             ? "预览已更新为 \(encodingName)"
             : "Preview updated to \(encodingName)"
+    }
+
+    // Converted Copies Notice (shown after Excel accepts the open request)
+    static var readOnlyCopiesWindowTitle: String {
+        isChinese ? "Open CSV in Excel — 副本打开提示" : "Open CSV in Excel — Opened as Copies"
+    }
+
+    static func readOnlyCopiesTitle(count: Int) -> String {
+        if count == 1 {
+            return isChinese ? "已通过转换副本打开" : "Opened as a Converted Copy"
+        }
+        return isChinese
+            ? "以下 \(count) 个文件已通过转换副本打开"
+            : "\(count) Files Opened as Converted Copies"
+    }
+
+    static func readOnlyCopiesMessage(count: Int) -> String {
+        if count == 1 {
+            return isChinese
+                ? "由于原文件或所在目录不可写，无法原地更新为 UTF-8（含 BOM），已在 Excel 中打开转换后的副本。如需保留修改，请在 Excel 中另存为新文件。"
+                : "Because the original file or its folder is not writable, it could not be updated to UTF-8 with BOM in place, so a converted copy was opened in Excel. Use Save As in Excel to keep any edits."
+        }
+        return isChinese
+            ? "由于以下原文件或其所在目录不可写，无法原地更新为 UTF-8（含 BOM），已在 Excel 中打开转换后的副本。如需保留修改，请在 Excel 中另存为新文件。"
+            : "Because these original files or their folders are not writable, they could not be updated to UTF-8 with BOM in place, so converted copies were opened in Excel. Use Save As in Excel to keep any edits."
+    }
+
+    static var readOnlyCopiesListAccessibilityLabel: String {
+        isChinese ? "已通过转换副本打开的原文件列表" : "Original files opened via converted copies"
+    }
+
+    static var readOnlyCopiesListAccessibilityHelp: String {
+        isChinese
+            ? "原文件列表，可滚动或复制路径，按 Tab 键可切换到确认按钮。"
+            : "List of original files opened as copies. Scroll or copy paths, and press Tab to move to the OK button."
     }
 
     // Error Alert
@@ -901,13 +1146,13 @@ private enum L10n {
             : "1. Control-click a .csv file in Finder and choose Open With → Open CSV in Excel, or drag the file onto the Open CSV in Excel icon.\n2. To set as default: select a .csv file, press ⌘I (Get Info), choose Open CSV in Excel under Open with, and click Change All…."
     }
 
-    static var helpCopySectionTitle: String {
-        isChinese ? "副本另存，不覆盖原文件" : "Saved as a Copy"
+    static var helpFileBehaviorSectionTitle: String {
+        isChinese ? "文件转换与修改说明" : "How Files Are Handled"
     }
 
-    static var helpCopySectionBody: String {
+    static var helpFileBehaviorSectionBody: String {
         isChinese
-            ? "转换结果会另存为新的副本文件，您的原始 CSV 文件会保持原样，不会被修改或覆盖。"
-            : "Converted output is saved as a separate copy so your original CSV file remains untouched and is never overwritten."
+            ? "• 需转换编码时，打开前会将原文件就地更新为 UTF-8（含 BOM），便于 Excel 正确显示并直接保存。\n• 已有 UTF-8 BOM 的文件会原样打开，不做修改。\n• 若原文件或所在目录不可写且需转换，将在 Excel 中打开转换后的副本；如需保留修改请另存。\n• 在编码选择中点击「取消」不会写入或修改文件。"
+            : "• Files needing conversion are updated in place to UTF-8 with BOM before opening so Excel displays them cleanly and saves directly.\n• Files that already have a UTF-8 BOM open as-is without modification.\n• If a file or its folder is not writable and conversion is needed, a converted copy opens in Excel; use Save As to keep edits.\n• Cancelling encoding selection writes nothing."
     }
 }

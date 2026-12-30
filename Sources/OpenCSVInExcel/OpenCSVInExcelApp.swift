@@ -8,6 +8,7 @@ final class OpenCSVInExcelApp: NSObject, NSApplicationDelegate {
     private var scheduled: Task<Void, Never>?
     private var finishedLaunching = false
     private var running = false
+    private var requests = CSVOpenRequests()
 
     static func main() {
         let application = NSApplication.shared
@@ -41,28 +42,19 @@ final class OpenCSVInExcelApp: NSObject, NSApplicationDelegate {
     private func run() async {
         scheduled = nil
         running = true
-        do {
-            let cache = try await Task.detached(priority: .userInitiated) {
-                let cache = try CSVCache.applicationCache()
-                cache.removeExpiredCopies()
-                return cache
-            }.value
-            if files.isEmpty {
-                Dialogs.showHelp()
-            }
-            while !files.isEmpty {
-                let batch = files
-                files.removeAll(keepingCapacity: true)
-                await process(batch, cache: cache)
-            }
-        } catch {
-            if files.isEmpty { Dialogs.showHelp() }
-            Dialogs.showError(file: nil, message: error.localizedDescription)
+        let converter = CSVConverter()
+        if files.isEmpty {
+            Dialogs.showHelp()
+        }
+        while !files.isEmpty {
+            let batch = files
+            files.removeAll(keepingCapacity: true)
+            await process(batch, converter: converter)
         }
         NSApplication.shared.terminate(nil)
     }
 
-    private func process(_ batch: [URL], cache: CSVCache) async {
+    private func process(_ batch: [URL], converter: CSVConverter) async {
         let workspace = NSWorkspace.shared
         guard let excel = workspace.urlForApplication(withBundleIdentifier: "com.microsoft.Excel") else {
             Dialogs.showError(
@@ -72,75 +64,122 @@ final class OpenCSVInExcelApp: NSObject, NSApplicationDelegate {
             return
         }
 
-        var published: [(original: URL, copy: CSVCache.Handoff)] = []
+        requests.beginBatch()
+        var runningExcel: NSRunningApplication?
+        var destinations: [(original: URL, sourceIdentity: CSVFiles.Identity, target: CSVFiles.OpenTarget)] = []
         for file in batch {
+            guard requests.attempt(file) else { continue }
             do {
-                let (candidates, previews) = try await Task.detached(priority: .userInitiated) {
-                    let candidates = try CSVEncoding.candidates(for: CSVFiles.read(file))
-                    let previews = candidates.count > 1 ? CSVEncoding.previews(for: candidates) : []
-                    return (candidates, previews)
+                let (document, previews) = try await Task.detached(priority: .userInitiated) {
+                    let document = try CSVFiles.inspect(file)
+                    let previews = document.candidates.count > 1 ? CSVEncoding.previews(for: document.candidates) : []
+                    return (document, previews)
                 }.value
+                guard requests.attempt(document.identity) else { continue }
+
                 let choice: Int
-                if candidates.count == 1 {
+                if document.candidates.count == 1 {
                     choice = 0
                 } else {
                     guard let index = Dialogs.chooseEncoding(file: file, previews: previews),
-                          candidates.indices.contains(index) else { continue }
+                          document.candidates.indices.contains(index) else { continue }
                     choice = index
                 }
-                let text = candidates[choice].text
-                let copy = try await Task.detached(priority: .userInitiated) {
-                    let prepared = try cache.makeCopy(text: text, originalName: file.lastPathComponent)
-                    return try prepared.markHandedOff()
-                }.value
-                published.append((file, copy))
+                if runningExcel == nil || runningExcel?.isTerminated == true {
+                    let launch = NSWorkspace.OpenConfiguration()
+                    launch.activates = false
+                    runningExcel = try await workspace.openApplication(at: excel, configuration: launch)
+                }
+                guard let runningExcel, !runningExcel.isTerminated else { throw ExcelUnavailable() }
+                guard let target = try await converter.prepare(document, choice: choice, excel: runningExcel) else { continue }
+                // Keep the converted inode deduplicated within this batch as well.
+                if case let .original(original) = target { _ = requests.attempt(original.identity) }
+                destinations.append((file, document.identity, target))
             } catch {
                 Dialogs.showError(file: file, message: error.localizedDescription)
             }
         }
-        guard !published.isEmpty else { return }
+        guard !destinations.isEmpty else { return }
 
-        let batchCopies = published
+        let batchDestinations = destinations
         let handoffs = await Task.detached(priority: .userInitiated) {
-            batchCopies.map { original, copy in (original, Result { try copy.validatedURL() }) }
+            batchDestinations.map { original, sourceIdentity, target in
+                (original, sourceIdentity, target, Result { try target.validatedURL() })
+            }
         }.value
 
-        var ready: [(original: URL, copy: URL)] = []
-        var failures: [(original: URL, error: Error)] = []
-        for (original, outcome) in handoffs {
+        var ready: [CSVExcelHandoff.Delivery] = []
+        var failures: [(original: URL, message: String)] = []
+        for (original, sourceIdentity, target, outcome) in handoffs {
             switch outcome {
-            case let .success(copy): ready.append((original, copy))
-            case let .failure(error): failures.append((original, error))
+            case let .success(destination):
+                ready.append(.init(sourceIdentity: sourceIdentity, original: original,
+                                   destination: destination, target: target))
+            case let .failure(error):
+                let converted = target.wasConvertedInPlace ? [original] : []
+                failures.append((original, handoffMessage(error.localizedDescription, converted: converted)))
             }
         }
         defer {
-            for (original, error) in failures {
-                Dialogs.showError(file: original, message: error.localizedDescription)
+            for (original, message) in failures {
+                Dialogs.showError(file: original, message: message)
             }
         }
         guard !ready.isEmpty else { return }
 
         let options = NSWorkspace.OpenConfiguration()
         options.activates = true
-        // The workspace callback can outlive the document event that initiated it.
+        let handoff = CSVExcelHandoff(ready)
         do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                workspace.open(ready.map(\.copy), withApplicationAt: excel, configuration: options) { _, error in
-                    if let error {
-                        continuation.resume(throwing: error)
-                    } else {
-                        continuation.resume()
+            let readOnlyOriginals = try await handoff.open { urls in
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    workspace.open(urls, withApplicationAt: excel, configuration: options) { app, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if app != nil {
+                            continuation.resume()
+                        } else {
+                            continuation.resume(throwing: ExcelUnavailable())
+                        }
                     }
                 }
             }
+            for delivery in ready { requests.recordCompleted(delivery) }
+            if !readOnlyOriginals.isEmpty { Dialogs.showReadOnlyCopies(files: readOnlyOriginals) }
         } catch {
             let names = ready.map { $0.original.lastPathComponent }.joined(separator: "\n")
-            let message = "无法在 Excel 中打开副本。Could not open copies in Excel.\n\(error.localizedDescription)"
-            if ready.count == 1 {
-                Dialogs.showError(file: ready[0].original, message: message)
-            } else {
-                Dialogs.showError(file: nil, message: message + "\n\n" + names)
-            }
+            let detail = ready.count == 1 ? error.localizedDescription : error.localizedDescription + "\n\n" + names
+            let message = handoffMessage(detail, converted: handoff.convertedOriginals)
+            Dialogs.showError(file: ready.count == 1 ? ready[0].original : nil, message: message)
         }
+    }
+
+    private func handoffMessage(_ detail: String, converted: [URL]) -> String {
+        let message = "无法在 Excel 中打开 CSV。Could not open CSV files in Excel.\n\(detail)"
+        guard !converted.isEmpty else { return message }
+        let paths = converted.map(\.path).joined(separator: "\n")
+        return message + "\n\n这些原文件已转换为 UTF-8 BOM。These originals were already converted to UTF-8 with BOM.\n" + paths
+    }
+}
+
+private actor CSVConverter {
+    private var fallbackCache: CSVCache?
+
+    func prepare(_ document: CSVFiles.Document, choice: Int, excel: NSRunningApplication) throws -> CSVFiles.OpenTarget? {
+        try document.prepareForExcel(selection: choice, confirmExcelAvailable: {
+            if excel.isTerminated { throw ExcelUnavailable() }
+        }) {
+            if let fallbackCache { return fallbackCache }
+            let cache = try CSVCache.applicationCache()
+            cache.removeExpiredCopies()
+            fallbackCache = cache
+            return cache
+        }
+    }
+}
+
+private struct ExcelUnavailable: LocalizedError {
+    var errorDescription: String? {
+        "Microsoft Excel 无法使用。Microsoft Excel is unavailable."
     }
 }

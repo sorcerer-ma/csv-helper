@@ -65,6 +65,10 @@ public final class CSVCache: Sendable {
     deinit { close(directory) }
 
     public func makeCopy(text: String, originalName: String) throws -> PreparedCopy {
+        try makeCopy(bytes: CSVEncoding.utf8WithBOM(text), originalName: originalName)
+    }
+
+    func makeCopy(bytes: Data, originalName: String, quarantine: Data? = nil) throws -> PreparedCopy {
         guard isCSVName(originalName) else { throw FileError.notCSV }
         guard rootStamp.matchesDirectory(at: root) else { throw FileError.unsafeCache }
 
@@ -88,7 +92,10 @@ public final class CSVCache: Sendable {
         guard flock(folder, LOCK_EX | LOCK_NB) == 0 else {
             throw FileError.system("Lock cache directory", errno)
         }
-        try writeBytes(CSVEncoding.utf8WithBOM(text), to: file)
+        try writeBytes(bytes, to: file)
+        if let quarantine {
+            try setExtendedAttribute(quarantineAttribute, value: quarantine, on: file)
+        }
         try synchronize(file)
         let record = PendingCopy(file: try FileStamp(file))
         try writeBytes(JSONEncoder().encode(record), to: marker)
@@ -230,7 +237,7 @@ private struct PendingCopy: Codable {
     let file: FileStamp
 }
 
-private struct FileStamp: Codable, Equatable, Sendable {
+struct FileStamp: Codable, Equatable, Sendable {
     struct Timestamp: Codable, Equatable, Sendable {
         let seconds: Int
         let nanoseconds: Int
@@ -239,6 +246,8 @@ private struct FileStamp: Codable, Equatable, Sendable {
             seconds = value.tv_sec
             nanoseconds = value.tv_nsec
         }
+
+        var value: timespec { timespec(tv_sec: seconds, tv_nsec: nanoseconds) }
 
         var secondsSinceEpoch: TimeInterval { Double(seconds) + Double(nanoseconds) / 1e9 }
     }
@@ -301,8 +310,13 @@ private struct FileStamp: Codable, Equatable, Sendable {
     }
 }
 
-private enum FileError: LocalizedError {
-    case notCSV, notRegular, sourceChanged, unsafeCache
+enum FileError: LocalizedError {
+    enum RecoveryLocation {
+        case verified(String), unverified(String), unavailable
+    }
+
+    case notCSV, notRegular, sourceChanged, unsafeCache, linkedSource, invalidSelection, metadataMismatch
+    case recoveryRequired(RecoveryLocation)
     case system(String, Int32)
 
     var errorDescription: String? {
@@ -312,31 +326,47 @@ private enum FileError: LocalizedError {
         case .notRegular:
             return "所选项目不是普通文件。The selected item is not a regular file."
         case .sourceChanged:
-            return "读取期间文件发生变化，请重试。The file changed while being read. Try again."
+            return "处理期间文件或目录发生变化，请重试。The file or folder changed while it was being processed. Try again."
         case .unsafeCache:
             return "副本或其目录的状态异常。The copy or its directory is in an unexpected state."
+        case .linkedSource:
+            return "文件还有其他硬链接，无法安全转换。The file has other hard links and cannot be safely converted."
+        case .invalidSelection:
+            return "无法识别所选编码。The selected encoding is invalid."
+        case .metadataMismatch:
+            return "无法保留文件权限或元数据。Could not preserve the file permissions or metadata."
+        case let .recoveryRequired(location):
+            let warning = "无法安全回滚。原路径的内容可能已改变，请先不要继续保存该文件。The replacement could not be safely rolled back. The contents at the original path may have changed. Do not save that file again until you have checked the files."
+            switch location {
+            case let .verified(path):
+                return warning + "\n\n已核实的原件位置。Verified original file location.\n\(path)"
+            case let .unverified(path):
+                return warning + "\n\n请手动检查以下隐藏文件，其身份和内容未经核实。Inspect this hidden file manually. Its identity and contents could not be verified.\n\(path)"
+            case .unavailable:
+                return warning + "\n\n无法核实原件位置，也没有可确认位置的待检查隐藏文件。The original location could not be verified, and no hidden file could be located for inspection."
+            }
         case let .system(operation, code):
             return "\(operation): \(NSError(domain: NSPOSIXErrorDomain, code: Int(code)).localizedDescription)"
         }
     }
 }
 
-private let readFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-private let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+let readFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+let directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
 
-private func isCSVName(_ name: String) -> Bool {
+func isCSVName(_ name: String) -> Bool {
     let path = name as NSString
     return !name.contains("/") && !name.contains("\0") && path.pathExtension.lowercased() == "csv"
 }
 
-private func readBytes(_ descriptor: Int32, limit: Int? = nil) throws -> Data {
+func readBytes(_ descriptor: Int32, limit: Int? = nil, limitError: FileError = .unsafeCache) throws -> Data {
     var bytes = Data()
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     while true {
         let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
         if count == 0 { return bytes }
         if count > 0 {
-            if let limit, bytes.count + count > limit { throw FileError.unsafeCache }
+            if let limit, bytes.count + count > limit { throw limitError }
             bytes.append(contentsOf: buffer.prefix(count))
         } else if errno != EINTR {
             throw FileError.system("Read file", errno)
@@ -344,7 +374,7 @@ private func readBytes(_ descriptor: Int32, limit: Int? = nil) throws -> Data {
     }
 }
 
-private func writeBytes(_ bytes: Data, to descriptor: Int32) throws {
+func writeBytes(_ bytes: Data, to descriptor: Int32) throws {
     try bytes.withUnsafeBytes { buffer in
         guard let start = buffer.baseAddress else { return }
         var offset = 0
@@ -353,15 +383,15 @@ private func writeBytes(_ bytes: Data, to descriptor: Int32) throws {
             if written > 0 {
                 offset += written
             } else if written == 0 || errno != EINTR {
-                throw FileError.system("Write cache copy", written == 0 ? EIO : errno)
+                throw FileError.system("Write CSV", written == 0 ? EIO : errno)
             }
         }
     }
 }
 
-private func synchronize(_ descriptor: Int32) throws {
+func synchronize(_ descriptor: Int32) throws {
     while fsync(descriptor) != 0 {
-        if errno != EINTR { throw FileError.system("Synchronize cache copy", errno) }
+        if errno != EINTR { throw FileError.system("Synchronize CSV", errno) }
     }
 }
 
@@ -371,7 +401,7 @@ private func validateCacheDirectories(for url: URL, root: FileStamp, entry: File
           entry.matchesDirectory(at: folder) else { throw FileError.unsafeCache }
 }
 
-private func revision(at directory: Int32, name: String) -> FileStamp? {
+func revision(at directory: Int32, name: String) -> FileStamp? {
     var status = stat()
     guard fstatat(directory, name, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
     return FileStamp(status)

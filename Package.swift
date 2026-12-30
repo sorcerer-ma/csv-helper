@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "OpenCSVInExcel", targets: ["OpenCSVInExcel"])],
     targets: [
-        .target(name: "OpenCSVInExcelCore", linkerSettings: [.linkedLibrary("iconv")]),
+        .target(name: "OpenCSVInExcelDarwin"),
+        .target(name: "OpenCSVInExcelCore", dependencies: ["OpenCSVInExcelDarwin"], linkerSettings: [.linkedLibrary("iconv")]),
         .executableTarget(name: "OpenCSVInExcel", dependencies: ["OpenCSVInExcelCore"]),
         .testTarget(name: "OpenCSVInExcelCoreTests", dependencies: ["OpenCSVInExcelCore"]),
     ],
