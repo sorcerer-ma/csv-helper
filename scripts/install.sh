@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
-app_name='Open CSV in Excel.app'
+source "$project/scripts/bundle.sh"
 destination="$HOME/Applications"
 installed="$destination/$app_name"
 
@@ -12,8 +12,7 @@ mkdir -p "$destination"
 stage="$(mktemp -d "$destination/.open-csv-in-excel-install.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 /usr/bin/ditto "$project/dist/$app_name" "$stage/$app_name"
-/usr/bin/codesign --verify --strict --all-architectures \
-    -R='identifier "com.sorcerer-ma.csv-helper"' "$stage/$app_name"
+verify_app "$stage/$app_name" "$app_executable"
 
 backup=''
 restore_on_failure() {
@@ -22,9 +21,7 @@ restore_on_failure() {
     fi
 }
 if [[ -e "$installed" || -L "$installed" ]]; then
-    if [[ ! -d "$installed" || -L "$installed" ]] ||
-       ! /usr/bin/codesign --verify --strict --all-architectures \
-           -R='identifier "com.sorcerer-ma.csv-helper"' "$installed"; then
+    if ! verify_app "$installed"; then
         printf 'A different item already exists at %s.\n' "$installed" >&2
         exit 1
     fi

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import Testing
-import CSVHelperCore
+import OpenCSVInExcelCore
 
 final class CSVFilesTests {
     private let directory: URL

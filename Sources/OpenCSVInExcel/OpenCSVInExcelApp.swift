@@ -1,9 +1,9 @@
 import AppKit
-import CSVHelperCore
+import OpenCSVInExcelCore
 
 @main
 @MainActor
-final class CSVHelperApp: NSObject, NSApplicationDelegate {
+final class OpenCSVInExcelApp: NSObject, NSApplicationDelegate {
     private var files: [URL] = []
     private var scheduled: Task<Void, Never>?
     private var finishedLaunching = false
@@ -11,7 +11,7 @@ final class CSVHelperApp: NSObject, NSApplicationDelegate {
 
     static func main() {
         let application = NSApplication.shared
-        let delegate = CSVHelperApp()
+        let delegate = OpenCSVInExcelApp()
         application.delegate = delegate
         application.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { application.run() }

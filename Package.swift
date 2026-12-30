@@ -2,13 +2,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "CSVHelper",
+    name: "OpenCSVInExcel",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "CSVHelper", targets: ["CSVHelper"])],
+    products: [.executable(name: "OpenCSVInExcel", targets: ["OpenCSVInExcel"])],
     targets: [
-        .target(name: "CSVHelperCore", linkerSettings: [.linkedLibrary("iconv")]),
-        .executableTarget(name: "CSVHelper", dependencies: ["CSVHelperCore"]),
-        .testTarget(name: "CSVHelperCoreTests", dependencies: ["CSVHelperCore"]),
+        .target(name: "OpenCSVInExcelCore", linkerSettings: [.linkedLibrary("iconv")]),
+        .executableTarget(name: "OpenCSVInExcel", dependencies: ["OpenCSVInExcelCore"]),
+        .testTarget(name: "OpenCSVInExcelCoreTests", dependencies: ["OpenCSVInExcelCore"]),
     ],
     swiftLanguageVersions: [.v5]
 )

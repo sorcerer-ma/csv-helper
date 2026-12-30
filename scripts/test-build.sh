@@ -2,26 +2,31 @@
 set -euo pipefail
 
 project="$(cd "$(dirname "$0")/.." && pwd)"
-fixture="$(mktemp -d "${TMPDIR:-/tmp}/csv-helper-build-test.XXXXXXXX")"
+fixture="$(mktemp -d "${TMPDIR:-/tmp}/open-csv-in-excel-build-test.XXXXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 sample="$fixture/project"
 baseline="$fixture/original-dist"
-version=9.9.9
+version=0.1.1
 app_name='Open CSV in Excel.app'
+new_executable='OpenCSVInExcel'
+old_executable='CSVHelper'
 archive="Open-CSV-in-Excel-$version.zip"
 mkdir -p "$sample/scripts" "$sample/Resources" "$fixture/bin" "$fixture/swift-output" \
     "$baseline/$app_name/Contents/MacOS" "$baseline/$app_name/Contents/Resources" "$baseline/CSV Helper.app"
-/bin/cp "$project/scripts/build.sh" "$sample/scripts/build.sh"
+/bin/cp "$project/scripts/build.sh" "$project/scripts/bundle.sh" "$sample/scripts/"
 /bin/cp "$project/Info.plist" "$project/LICENSE" "$sample/"
 /bin/cp "$project/Resources/AppIcon.icns" "$sample/Resources/AppIcon.icns"
 /bin/cp "$sample/LICENSE" "$sample/Resources/AppIcon.icns" "$baseline/$app_name/Contents/Resources/"
 printf 'previously named app\n' > "$baseline/CSV Helper.app/sentinel"
 printf 'previously named ZIP\n' > "$baseline/CSV-Helper-0.1.0.zip"
-/bin/cp "$sample/Info.plist" "$baseline/$app_name/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$baseline/$app_name/Contents/Info.plist"
+# Keep the same-version upgrade fixture independent of the project's current version.
+baseline_plist="$baseline/$app_name/Contents/Info.plist"
+/bin/cp "$sample/Info.plist" "$baseline_plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $old_executable" \
+    -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" "$baseline_plist"
 # A failed Swift build can leave an executable behind from an earlier build.
-/bin/cp /usr/bin/true "$fixture/swift-output/CSVHelper"
-/bin/cp /usr/bin/true "$baseline/$app_name/Contents/MacOS/CSVHelper"
+/bin/cp /usr/bin/true "$fixture/swift-output/$new_executable"
+/bin/cp /usr/bin/true "$baseline/$app_name/Contents/MacOS/$old_executable"
 /usr/bin/codesign --force --sign - --timestamp=none "$baseline/$app_name"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$baseline/$app_name" "$baseline/$archive"
 /usr/bin/ditto "$baseline" "$sample/dist"
@@ -39,16 +44,16 @@ while [[ "$#" -gt 0 ]]; do
     shift
 done
 call="$architecture:$phase"
-printf '%s\n' "$call" >> "$CSV_HELPER_TEST_CALLS"
+printf '%s\n' "$call" >> "$OPEN_CSV_IN_EXCEL_TEST_CALLS"
 if [[ "$phase" == path ]]; then
     # Even a stale path printed before an error must never reach the packager.
-    printf '%s\n' "$CSV_HELPER_TEST_OUTPUT"
-    if [[ -n "${CSV_HELPER_TEST_REDIRECT_DIST:-}" ]]; then
+    printf '%s\n' "$OPEN_CSV_IN_EXCEL_TEST_OUTPUT"
+    if [[ -n "${OPEN_CSV_IN_EXCEL_TEST_REDIRECT_DIST:-}" ]]; then
         mv dist previous-dist
-        ln -s "$CSV_HELPER_TEST_REDIRECT_DIST" dist
+        ln -s "$OPEN_CSV_IN_EXCEL_TEST_REDIRECT_DIST" dist
     fi
 fi
-if [[ "$call" == "$CSV_HELPER_TEST_FAILURE" ]]; then
+if [[ "$call" == "$OPEN_CSV_IN_EXCEL_TEST_FAILURE" ]]; then
     if [[ "$phase" == build ]]; then exit 27; fi
     exit 28
 fi
@@ -64,9 +69,9 @@ assert_failure() {
     original_ids="$(/usr/bin/stat -f '%i:%m' "$app" "$zip")"
 
     : > "$calls"
-    PATH="$fixture/bin:$PATH" CSV_HELPER_UNIVERSAL="$universal" \
-        CSV_HELPER_TEST_FAILURE="$failure" CSV_HELPER_TEST_CALLS="$calls" \
-        CSV_HELPER_TEST_OUTPUT="$fixture/swift-output" \
+    PATH="$fixture/bin:$PATH" OPEN_CSV_IN_EXCEL_UNIVERSAL="$universal" \
+        OPEN_CSV_IN_EXCEL_TEST_FAILURE="$failure" OPEN_CSV_IN_EXCEL_TEST_CALLS="$calls" \
+        OPEN_CSV_IN_EXCEL_TEST_OUTPUT="$fixture/swift-output" \
         /bin/bash "$sample/scripts/build.sh" "$version" > "$log" 2>&1 || status=$?
 
     if [[ "$status" != "$expected" ]]; then
@@ -94,8 +99,8 @@ assert_failure 1 x86_64:path 28 arm64:build arm64:path x86_64:build x86_64:path
 # Early rejections must leave unrelated items untouched and never run Swift.
 run_build() {
     : > "$fixture/calls"
-    PATH="$fixture/bin:$PATH" CSV_HELPER_UNIVERSAL=0 CSV_HELPER_TEST_FAILURE=none \
-        CSV_HELPER_TEST_CALLS="$fixture/calls" CSV_HELPER_TEST_OUTPUT="$fixture/swift-output" \
+    PATH="$fixture/bin:$PATH" OPEN_CSV_IN_EXCEL_UNIVERSAL=0 OPEN_CSV_IN_EXCEL_TEST_FAILURE=none \
+        OPEN_CSV_IN_EXCEL_TEST_CALLS="$fixture/calls" OPEN_CSV_IN_EXCEL_TEST_OUTPUT="$fixture/swift-output" \
         /bin/bash "$sample/scripts/build.sh" "$version" > "$fixture/build.log" 2>&1
 }
 
@@ -142,7 +147,7 @@ printf 'Passed unrelated ZIP rejection\n'
 
 /bin/rm "$sample/dist/$archive"
 /bin/mv "$fixture/previous-archive" "$sample/dist/$archive"
-if CSV_HELPER_TEST_REDIRECT_DIST="$fixture/foreign" run_build; then
+if OPEN_CSV_IN_EXCEL_TEST_REDIRECT_DIST="$fixture/foreign" run_build; then
     printf 'Changed output directory was accepted\n' >&2
     exit 1
 fi
@@ -163,7 +168,17 @@ for attempt in first second; do
     /usr/bin/cmp "$project/LICENSE" "$fixture/archived-license"
     /usr/bin/unzip -p "$sample/dist/$archive" "$app_name/Contents/Resources/AppIcon.icns" > "$fixture/archived-icon"
     /usr/bin/cmp "$project/Resources/AppIcon.icns" "$fixture/archived-icon"
+    /usr/bin/unzip -p "$sample/dist/$archive" "$app_name/Contents/Info.plist" > "$fixture/archived-plist"
+    for plist in "$sample/dist/$app_name/Contents/Info.plist" "$fixture/archived-plist"; do
+        [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" == "$new_executable" ]]
+        [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" == "$version" ]]
+    done
+    [[ -f "$sample/dist/$app_name/Contents/MacOS/$new_executable" ]]
+    [[ ! -e "$sample/dist/$app_name/Contents/MacOS/$old_executable" ]]
+    members="$(/usr/bin/unzip -Z1 "$sample/dist/$archive")"
+    [[ "$members" == *"$app_name/Contents/MacOS/$new_executable"* && "$members" != *"$old_executable"* ]]
 done
+printf 'Passed same-version replacement of the legacy executable, then a repeat build\n'
 /usr/bin/diff -r "$baseline/CSV Helper.app" "$sample/dist/CSV Helper.app"
 /usr/bin/cmp "$baseline/CSV-Helper-0.1.0.zip" "$sample/dist/CSV-Helper-0.1.0.zip"
 /usr/bin/ditto -x -k "$sample/dist/$archive" "$fixture/unpacked"
@@ -184,3 +199,44 @@ printf 'preserve this extra file\n' > "$fixture/with-extra/unrelated.txt"
 assert_rejected
 /usr/bin/cmp "$fixture/with-extra.zip" "$sample/dist/$archive"
 printf 'Passed ZIP whitelist rejection with a signed app and an unrelated member\n'
+
+# Reject mixing the executable names in either otherwise recognized archive.
+for current in "$old_executable" "$new_executable"; do
+    if [[ "$current" == "$old_executable" ]]; then
+        original="$baseline/$app_name"
+        extra="$new_executable"
+    else
+        original="$sample/dist/$app_name"
+        extra="$old_executable"
+    fi
+    mkdir "$fixture/mixed-$current"
+    mixed="$fixture/mixed-$current/$app_name"
+    /usr/bin/ditto "$original" "$mixed"
+    /bin/cp /usr/bin/true "$mixed/Contents/MacOS/$extra"
+    /bin/rm "$sample/dist/$archive"
+    /usr/bin/ditto -c -k --keepParent "$mixed" "$sample/dist/$archive"
+    /bin/cp "$sample/dist/$archive" "$fixture/mixed.zip"
+    assert_rejected
+    /usr/bin/cmp "$fixture/mixed.zip" "$sample/dist/$archive"
+done
+printf 'Passed archive whitelist rejection of mixed executable names\n'
+
+/bin/cp "$fixture/signed.zip" "$sample/dist/$archive"
+/bin/mv "$sample/dist/$app_name" "$fixture/current-app"
+/usr/bin/ditto "$baseline/$app_name" "$sample/dist/$app_name"
+foreign_plist="$sample/dist/$app_name/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.example.unrelated' "$foreign_plist"
+/usr/bin/codesign --force --sign - --timestamp=none --identifier com.sorcerer-ma.csv-helper "$sample/dist/$app_name"
+/usr/bin/codesign --verify --strict --all-architectures \
+    -R='identifier "com.sorcerer-ma.csv-helper"' "$sample/dist/$app_name"
+/bin/cp "$foreign_plist" "$fixture/foreign-plist"
+assert_rejected
+expected_app="$(cd "$sample" && pwd -P)/dist/$app_name"
+if ! /usr/bin/grep -Fqx "Refusing to replace an unrecognized app: $expected_app" "$fixture/build.log"; then
+    printf 'Expected the signed app to be rejected for its bundle ID\n' >&2
+    /bin/cat "$fixture/build.log" >&2
+    exit 1
+fi
+/usr/bin/cmp "$fixture/foreign-plist" "$foreign_plist"
+/usr/bin/cmp "$fixture/signed.zip" "$sample/dist/$archive"
+printf 'Passed rejection of a signed legacy-shaped app with a different bundle ID\n'

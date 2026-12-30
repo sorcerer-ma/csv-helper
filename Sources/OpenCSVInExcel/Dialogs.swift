@@ -530,24 +530,24 @@ private final class EncodingDialogController: NSObject, NSWindowDelegate {
         confirmButton.nextKeyView = encodingPopUp
 
         panel.setAccessibilityTitle(L10n.chooseEncodingWindowTitle)
-        panel.setAccessibilityIdentifier("CSVHelper.ChooseEncodingDialog")
+        panel.setAccessibilityIdentifier("OpenCSVInExcel.ChooseEncodingDialog")
 
         encodingPopUp.setAccessibilityTitleUIElement(encodingLabel)
         encodingPopUp.setAccessibilityLabel(L10n.encodingAccessibilityLabel)
         encodingPopUp.setAccessibilityHelp(L10n.encodingAccessibilityHelp)
-        encodingPopUp.setAccessibilityIdentifier("CSVHelper.EncodingPopUp")
+        encodingPopUp.setAccessibilityIdentifier("OpenCSVInExcel.EncodingPopUp")
 
         previewScrollView.setAccessibilityTitleUIElement(previewLabel)
         previewScrollView.setAccessibilityLabel(L10n.previewAccessibilityLabel)
         previewTextView.setAccessibilityTitleUIElement(previewLabel)
         previewTextView.setAccessibilityLabel(L10n.previewAccessibilityLabel)
         previewTextView.setAccessibilityHelp(L10n.previewAccessibilityHelp)
-        previewTextView.setAccessibilityIdentifier("CSVHelper.PreviewTextView")
+        previewTextView.setAccessibilityIdentifier("OpenCSVInExcel.PreviewTextView")
 
         cancelButton.setAccessibilityLabel(L10n.cancelButtonTitle)
-        cancelButton.setAccessibilityIdentifier("CSVHelper.CancelButton")
+        cancelButton.setAccessibilityIdentifier("OpenCSVInExcel.CancelButton")
         confirmButton.setAccessibilityLabel(L10n.confirmButtonTitle)
-        confirmButton.setAccessibilityIdentifier("CSVHelper.ConfirmButton")
+        confirmButton.setAccessibilityIdentifier("OpenCSVInExcel.ConfirmButton")
     }
 
     private func resolvedFileIcon() -> NSImage? {

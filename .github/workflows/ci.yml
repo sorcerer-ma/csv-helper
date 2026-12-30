@@ -23,7 +23,7 @@ jobs:
       - name: Build and verify the app and ZIP
         id: package
         env:
-          CSV_HELPER_UNIVERSAL: '1'
+          OPEN_CSV_IN_EXCEL_UNIVERSAL: '1'
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version="${GITHUB_REF_NAME#v}"

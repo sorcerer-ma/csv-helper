@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import CSVHelperCore
+import OpenCSVInExcelCore
 
 final class CSVEncodingTests {
     @Test func testASCIIAndBOMlessUTF8() throws {
