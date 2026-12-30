@@ -19,18 +19,8 @@ final class CSVOriginalTests {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    // Keep each case on a single-argument Swift Testing entry point for runner compatibility.
-    @Test(arguments: [1, 2])
-    func finderLastUsedDateAddedBeforeWritingDoesNotRejectAnUnchangedCSV(_ boundary: Int) throws {
-        try checkFinderLastUsedDateBeforeWriting(boundary, rewriteSameDate: false)
-    }
-
-    @Test(arguments: [1, 2])
-    func finderLastUsedDateRewrittenBeforeWritingDoesNotRejectAnUnchangedCSV(_ boundary: Int) throws {
-        try checkFinderLastUsedDateBeforeWriting(boundary, rewriteSameDate: true)
-    }
-
-    private func checkFinderLastUsedDateBeforeWriting(_ boundary: Int, rewriteSameDate: Bool) throws {
+    @Test(arguments: [1, 2], [false, true])
+    func finderLastUsedDateBeforeWritingDoesNotRejectAnUnchangedCSV(_ boundary: Int, _ rewriteSameDate: Bool) throws {
         let bytes = Data("name,value\n".utf8)
         try bytes.write(to: sourceURL)
         if rewriteSameDate { try updateLastUsed() }
@@ -54,17 +44,8 @@ final class CSVOriginalTests {
         #expect(try stamp(sourceURL).isSameObject(as: before))
     }
 
-    @Test(arguments: [false, true])
-    func lastUsedDateUpdateBeforeHandoffDoesNotRejectAnUnchangedCSV(_ alreadyHasBOM: Bool) throws {
-        try checkMetadataRewriteBeforeHandoff(alreadyHasBOM, rewriteSameValue: false)
-    }
-
-    @Test(arguments: [false, true])
-    func identicalMetadataRewriteBeforeHandoffDoesNotRejectAnUnchangedCSV(_ alreadyHasBOM: Bool) throws {
-        try checkMetadataRewriteBeforeHandoff(alreadyHasBOM, rewriteSameValue: true)
-    }
-
-    private func checkMetadataRewriteBeforeHandoff(_ alreadyHasBOM: Bool, rewriteSameValue: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func metadataRewriteBeforeHandoffDoesNotRejectAnUnchangedCSV(_ alreadyHasBOM: Bool, _ rewriteSameValue: Bool) throws {
         let converted = CSVEncoding.utf8WithBOM("a,b\n")
         let input = alreadyHasBOM ? converted : Data("a,b\n".utf8)
         try input.write(to: sourceURL)
@@ -91,22 +72,11 @@ final class CSVOriginalTests {
         #expect(try Data(contentsOf: sourceURL) == converted)
     }
 
-    private static let concurrentChanges = [
+    @Test(arguments: [false, true], [
         "content", "quarantine", "ACL", "mode", "xattr", "inode",
         "content-same-last-used", "quarantine-same-last-used", "invalid-last-used", "older-last-used",
-    ]
-
-    @Test(arguments: CSVOriginalTests.concurrentChanges)
-    func finderLastUsedDateCannotHideOtherChangesBeforeWriting(_ change: String) throws {
-        try checkFinderLastUsedDateWithOtherChanges(change, handoff: false)
-    }
-
-    @Test(arguments: CSVOriginalTests.concurrentChanges)
-    func finderLastUsedDateCannotHideOtherChangesBeforeHandoff(_ change: String) throws {
-        try checkFinderLastUsedDateWithOtherChanges(change, handoff: true)
-    }
-
-    private func checkFinderLastUsedDateWithOtherChanges(_ change: String, handoff: Bool) throws {
+    ])
+    func finderLastUsedDateCannotHideOtherChanges(_ handoff: Bool, _ change: String) throws {
         let original = Data("a,b\n".utf8)
         try original.write(to: sourceURL)
         try #require(chmod(sourceURL.path, 0o600) == 0)
