@@ -2,7 +2,7 @@
 
 <img src="Resources/AppIcon.png" alt="Open CSV in Excel app icon" width="128">
 
-**[下载 macOS 安装包 · Download for Mac (v0.2.1 ZIP)](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.1/Open-CSV-in-Excel-0.2.1.zip)** · [版本说明 / Release notes](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/tag/v0.2.1)
+**[下载 macOS 安装包 · Download for Mac (v0.2.2 ZIP)](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.2/Open-CSV-in-Excel-0.2.2.zip)** · [版本说明 / Release notes](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/tag/v0.2.2)
 
 macOS 13+ · Apple silicon & Intel · Microsoft Excel for Mac
 
@@ -14,9 +14,9 @@ Open CSV in Excel 是一个 Finder 小工具，仅用于在 Microsoft Excel for 
 
 ### 安装
 
-请下载下方的应用安装包。GitHub 自动生成的 `Source code` 压缩包只含源码。
+0.2.2 修复了首次打开 Finder 复制的 CSV 时，由 macOS 更新来源属性或最近使用时间引起的文件变更误报。GitHub 自动生成的 `Source code` 压缩包只含源码。
 
-- [下载 Open-CSV-in-Excel-0.2.1.zip](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.1/Open-CSV-in-Excel-0.2.1.zip)，解压后将 **Open CSV in Excel.app** 拖到「应用程序」或 `~/Applications`。发布包适用于 Apple 芯片和 Intel Mac，使用临时签名（ad-hoc），未经 Apple 公证。如果 macOS 阻止打开，请按 Apple 的指引核实来源后处理提示。[Apple 的应用打开指引](https://support.apple.com/zh-cn/102445)
+- [下载 Open-CSV-in-Excel-0.2.2.zip](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.2/Open-CSV-in-Excel-0.2.2.zip)，解压后将 **Open CSV in Excel.app** 拖到「应用程序」或 `~/Applications`。发布包适用于 Apple 芯片和 Intel Mac，使用临时签名（ad-hoc），未经 Apple 公证。如果 macOS 阻止打开，请按 Apple 的指引核实来源后处理提示。[Apple 的应用打开指引](https://support.apple.com/zh-cn/102445)
 - 从源码一键安装可运行 `./scripts/install.sh`。脚本构建本机架构的应用，验证签名后复制到 `~/Applications`。如已有 Open CSV in Excel 安装，脚本会保留旧版本的备份。构建需要 Swift 5.9 或更新版本和 macOS SDK。
 
 从 CSV Helper 升级时，可在确认新版可用后手动移除旧的 `CSV Helper.app`。如有需要，可在 Finder 重新选择默认打开方式。应用沿用 bundle ID `com.sorcerer-ma.csv-helper` 和原副本目录，已有副本可继续使用。现在的内部可执行文件和 Swift 模块为 `OpenCSVInExcel` 和 `OpenCSVInExcelCore`。构建和安装脚本支持替换已验签、仍使用旧可执行文件名的 0.1.1 产物。
@@ -42,8 +42,8 @@ Open CSV in Excel 是一个 Finder 小工具，仅用于在 Microsoft Excel for 
 ### 构建和测试
 
 - `swift test --disable-xctest` 使用带有 Swift 6 的 Xcode 和 Swift Testing 运行模拟数据测试。应用以 Swift 5 语言模式编译。
-- `./scripts/build.sh` 在 `dist/` 生成已验证签名的 `Open CSV in Excel.app` 和 `Open-CSV-in-Excel-0.2.1.zip`。设置 `OPEN_CSV_IN_EXCEL_UNIVERSAL=1` 可同时构建 Apple 芯片和 Intel 版本。
-- GitHub Actions 运行测试并构建。标签 `v0.2.1` 会发布对应版本的未公证 ZIP。
+- `./scripts/build.sh` 在 `dist/` 生成已验证签名的 `Open CSV in Excel.app` 和 `Open-CSV-in-Excel-0.2.2.zip`。设置 `OPEN_CSV_IN_EXCEL_UNIVERSAL=1` 可同时构建 Apple 芯片和 Intel 版本。
+- GitHub Actions 运行测试并构建。发布标签对应的 ZIP 未经 Apple 公证。
 
 ## English
 
@@ -51,9 +51,9 @@ Open CSV in Excel is a Finder utility specifically for opening CSV files in Micr
 
 ### Install
 
-Use the app ZIP below. GitHub’s automatic `Source code` archives contain the source files.
+Version 0.2.2 fixes false file-change warnings when macOS updates provenance or the last-used date on the first open of a CSV copied in Finder. GitHub’s automatic `Source code` archives contain the source files.
 
-- [Download Open-CSV-in-Excel-0.2.1.zip](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.1/Open-CSV-in-Excel-0.2.1.zip), extract it, and move **Open CSV in Excel.app** to Applications or `~/Applications`. The release runs on Apple silicon and Intel. It is ad-hoc signed and distributed without Apple notarization. If macOS blocks it, verify the source and follow Apple’s instructions. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
+- [Download Open-CSV-in-Excel-0.2.2.zip](https://github.com/sorcerer-ma/open-csv-in-excel-mac/releases/download/v0.2.2/Open-CSV-in-Excel-0.2.2.zip), extract it, and move **Open CSV in Excel.app** to Applications or `~/Applications`. The release runs on Apple silicon and Intel. It is ad-hoc signed and distributed without Apple notarization. If macOS blocks it, verify the source and follow Apple’s instructions. [Apple’s guide to opening apps](https://support.apple.com/en-us/102445)
 - To install from source, run `./scripts/install.sh`. It builds and verifies a native app before copying it to `~/Applications`. It keeps a backup of any previous Open CSV in Excel installation. Building requires Swift 5.9 or later and the macOS SDK.
 
 When upgrading from CSV Helper, you can remove the old `CSV Helper.app` after confirming the new app works. Re-select the default app in Finder if needed. The bundle ID `com.sorcerer-ma.csv-helper` and copy directory stay the same so existing copies remain available. The internal executable and Swift modules now use `OpenCSVInExcel` and `OpenCSVInExcelCore`. The build and install scripts can replace verified 0.1.1 artifacts that still use the previous executable name.
@@ -79,7 +79,7 @@ Select a `.csv` in Finder, press **⌘I** for **Get Info**, and expand **Open wi
 ### Build and test
 
 - `swift test --disable-xctest` runs synthetic test fixtures using Xcode with Swift 6 and Swift Testing. The application compiles in Swift 5 language mode.
-- `./scripts/build.sh` places the signature-verified `Open CSV in Excel.app` and `Open-CSV-in-Excel-0.2.1.zip` in `dist/`. Set `OPEN_CSV_IN_EXCEL_UNIVERSAL=1` for an Apple silicon and Intel build.
-- GitHub Actions tests and builds the app. The `v0.2.1` tag publishes that version’s ZIP without Apple notarization.
+- `./scripts/build.sh` places the signature-verified `Open CSV in Excel.app` and `Open-CSV-in-Excel-0.2.2.zip` in `dist/`. Set `OPEN_CSV_IN_EXCEL_UNIVERSAL=1` for an Apple silicon and Intel build.
+- GitHub Actions tests and builds the app. Tagged releases include a ZIP without Apple notarization.
 
 MIT © 2026 sorcerer-ma

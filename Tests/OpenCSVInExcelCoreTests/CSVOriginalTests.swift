@@ -19,6 +19,264 @@ final class CSVOriginalTests {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
+    @Test(arguments: [1, 2], [false, true])
+    func finderLastUsedDateBeforeWritingDoesNotRejectAnUnchangedCSV(_ boundary: Int, _ rewriteSameDate: Bool) throws {
+        let bytes = Data("name,value\n".utf8)
+        try bytes.write(to: sourceURL)
+        if rewriteSameDate { try updateLastUsed() }
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        var checks = 0
+        let target = try #require(try document.prepareForExcel(selection: 0, confirmExcelAvailable: {
+            checks += 1
+            if checks == boundary {
+                try updateLastUsed()
+                let after = try stamp(sourceURL)
+                #expect(after.changed != before.changed && after.modified == before.modified)
+                #expect(after.isSameObject(as: before))
+                #expect(try Data(contentsOf: sourceURL) == bytes)
+            }
+        }, cache: unavailableCache))
+        #expect(checks == 2)
+        #expect(target.wasConvertedInPlace)
+        #expect(try target.validatedURL() == sourceURL.standardizedFileURL)
+        #expect(try Data(contentsOf: sourceURL) == Data(CSVEncoding.utf8BOM) + bytes)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func metadataRewriteBeforeHandoffDoesNotRejectAnUnchangedCSV(_ alreadyHasBOM: Bool, _ rewriteSameValue: Bool) throws {
+        let converted = CSVEncoding.utf8WithBOM("a,b\n")
+        let input = alreadyHasBOM ? converted : Data("a,b\n".utf8)
+        try input.write(to: sourceURL)
+        let name = "org.open-csv-in-excel.test"
+        let value = Data("unchanged".utf8)
+        if rewriteSameValue {
+            try updateAttribute(name, value)
+        } else {
+            try updateLastUsed(seconds: 1_700_000_000)
+        }
+        let document = try CSVFiles.inspect(sourceURL)
+        let target = try #require(try document.prepareForExcel(selection: 0, cache: unavailableCache))
+        let before = try stamp(sourceURL)
+        if rewriteSameValue {
+            try updateAttribute(name, value)
+        } else {
+            try updateLastUsed()
+        }
+        let after = try stamp(sourceURL)
+        #expect(after.changed != before.changed && after.modified == before.modified)
+        #expect(after.isSameObject(as: before))
+        #expect(target.wasConvertedInPlace != alreadyHasBOM)
+        #expect(try target.validatedURL() == sourceURL.standardizedFileURL)
+        #expect(try Data(contentsOf: sourceURL) == converted)
+    }
+
+    @Test(arguments: [false, true], [
+        "content", "quarantine", "ACL", "mode", "xattr", "inode",
+        "content-same-last-used", "quarantine-same-last-used", "invalid-last-used", "older-last-used",
+    ])
+    func finderLastUsedDateCannotHideOtherChanges(_ handoff: Bool, _ change: String) throws {
+        let original = Data("a,b\n".utf8)
+        try original.write(to: sourceURL)
+        try #require(chmod(sourceURL.path, 0o600) == 0)
+        if change.hasSuffix("-same-last-used") || change == "older-last-used" { try updateLastUsed() }
+        let document = try CSVFiles.inspect(sourceURL)
+        let target = handoff ? try document.prepareForExcel(selection: 0, cache: unavailableCache) : nil
+        let before = try stamp(sourceURL)
+        let expected = try Data(contentsOf: sourceURL)
+        var latest = expected
+        switch change {
+        case "content", "content-same-last-used":
+            latest[latest.count - 2] = 0x63
+            let source = open(sourceURL.path, O_RDWR | O_NOFOLLOW)
+            try #require(source >= 0)
+            defer { close(source) }
+            let written = latest.withUnsafeBytes { pwrite(source, $0.baseAddress, $0.count, 0) }
+            try #require(written == latest.count)
+            var times = [timespec(tv_sec: before.accessed.seconds, tv_nsec: before.accessed.nanoseconds),
+                         timespec(tv_sec: before.modified.seconds, tv_nsec: before.modified.nanoseconds)]
+            try #require(futimens(source, &times) == 0)
+        case "quarantine", "quarantine-same-last-used":
+            try updateAttribute(quarantineAttribute, Data("0081;67483965;TestFixture;".utf8))
+        case "ACL":
+            try addACL("readattr")
+        case "mode":
+            try #require(chmod(sourceURL.path, 0o640) == 0)
+        case "xattr":
+            try updateAttribute("org.open-csv-in-excel.test", Data("changed".utf8))
+        case "inode":
+            try latest.write(to: sourceURL, options: .atomic)
+        case "invalid-last-used", "older-last-used":
+            break
+        default:
+            Issue.record("Unexpected fixture change")
+        }
+        if change == "invalid-last-used" {
+            try updateAttribute("com.apple.lastuseddate#PS", Data(repeating: 0, count: 16))
+        } else if change == "older-last-used" {
+            try updateLastUsed(seconds: 1_700_000_000)
+        } else {
+            try updateLastUsed()
+        }
+        if change.hasPrefix("content") {
+            let after = try stamp(sourceURL)
+            #expect(after.isSameObject(as: before) && after.size == before.size && after.modified == before.modified)
+        }
+        do {
+            if let target {
+                _ = try target.validatedURL()
+            } else {
+                _ = try document.prepareForExcel(selection: 0, cache: unavailableCache)
+            }
+            Issue.record("Expected the concurrent change to be rejected")
+        } catch FileError.sourceChanged {}
+        #expect(try Data(contentsOf: sourceURL) == latest)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
+    }
+
+    @Test(arguments: [false, true])
+    func finderLastUsedDateDuringWritingDoesNotRelaxRecoveryChecks(_ rewriteSameDate: Bool) throws {
+        let bytes = Data("a,b\n".utf8)
+        try bytes.write(to: sourceURL)
+        if rewriteSameDate { try updateLastUsed() }
+        let before = try stamp(sourceURL)
+        let document = try CSVFiles.inspect(sourceURL)
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache, sync: { descriptor in
+                if try FileStamp(descriptor).isSameObject(as: before) { try updateLastUsed() }
+                try synchronize(descriptor)
+            }, write: pwrite)
+            Issue.record("Expected recovery to retain the backup when the file revision changed during writing")
+        } catch FileError.recoveryRequired(.verified(let path)) {
+            #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == bytes)
+        }
+        #expect(try Data(contentsOf: sourceURL) == Data(CSVEncoding.utf8BOM) + bytes)
+    }
+
+    @Test func identicalRewriteWithoutACompleteMetadataSnapshotStillFails() throws {
+        let bytes = Data("a,b\n".utf8)
+        try bytes.write(to: sourceURL)
+        try updateAttribute("com.apple.ResourceFork", Data(repeating: 0x41, count: 257 * 1024))
+        try updateLastUsed()
+        let document = try CSVFiles.inspect(sourceURL)
+        let before = try stamp(sourceURL)
+        try updateLastUsed()
+        #expect(try stamp(sourceURL).changed != before.changed)
+        do {
+            _ = try document.prepareForExcel(selection: 0, cache: unavailableCache)
+            Issue.record("Expected an incomplete snapshot to prevent accepting a ctime change")
+        } catch FileError.sourceChanged {}
+        #expect(try Data(contentsOf: sourceURL) == bytes)
+    }
+
+    @Test func stableProvenanceUpdateAtWritableOpenUsesTheNewSnapshot() throws {
+        let bytes = Data("a,b\n".utf8)
+        try bytes.write(to: sourceURL)
+        try markProvenance(1)
+        let document = try CSVFiles.inspect(sourceURL, readMetadata: simulatedProvenance)
+        let before = try stamp(sourceURL)
+        let target = try #require(try document.prepareForExcel(
+            selection: 0, cache: unavailableCache, readMetadata: simulatedProvenance,
+            openForWriting: { directory, name in
+                let source = openat(directory, name, readFlags | O_RDWR)
+                if source >= 0 {
+                    do { try markProvenance(2) }
+                    catch { Issue.record(error) }
+                }
+                return source
+            }, write: pwrite
+        ))
+        #expect(target.wasConvertedInPlace)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
+        #expect(try attribute(provenanceFixtureName, at: sourceURL) == Data([2]))
+        #expect(try Data(contentsOf: target.validatedURL()) == Data(CSVEncoding.utf8BOM) + bytes)
+    }
+
+    @Test(arguments: ["before-open", "after-backup", "unstable", "quarantine", "ACL", "same-length-edit"])
+    func provenanceRecheckDoesNotAcceptConcurrentChanges(_ change: String) throws {
+        let bytes = Data("a,b\n".utf8)
+        try bytes.write(to: sourceURL)
+        try markProvenance(1)
+        let document = try CSVFiles.inspect(sourceURL, readMetadata: simulatedProvenance)
+        let before = try stamp(sourceURL)
+        var expected = bytes
+        var checks = 0
+        var reads = 0
+        var opened = false
+        do {
+            _ = try document.prepareForExcel(selection: 0, confirmExcelAvailable: {
+                checks += 1
+                if checks == 1 && change == "before-open" { try markProvenance(2) }
+                if checks == 2 && change == "after-backup" { try markProvenance(3) }
+            }, cache: unavailableCache, readMetadata: { descriptor in
+                let metadata = try simulatedProvenance(descriptor)
+                reads += 1
+                if change == "unstable" && reads == 3 { try markProvenance(3) }
+                return metadata
+            }, openForWriting: { directory, name in
+                opened = true
+                let source = openat(directory, name, readFlags | O_RDWR)
+                guard source >= 0 else { return source }
+                do {
+                    try markProvenance(2)
+                    switch change {
+                    case "quarantine":
+                        try updateAttribute(quarantineAttribute, Data("0081;67483965;TestFixture;".utf8))
+                    case "ACL":
+                        try addACL("readattr")
+                    case "same-length-edit":
+                        expected = Data("a,c\n".utf8)
+                        let written = expected.withUnsafeBytes { pwrite(source, $0.baseAddress, $0.count, 0) }
+                        try #require(written == expected.count)
+                        var times = [timespec(tv_sec: before.accessed.seconds, tv_nsec: before.accessed.nanoseconds),
+                                     timespec(tv_sec: before.modified.seconds, tv_nsec: before.modified.nanoseconds)]
+                        try #require(futimens(source, &times) == 0)
+                    default:
+                        break
+                    }
+                } catch { Issue.record(error) }
+                return source
+            }, write: { _, _, _, _ in
+                Issue.record("The writer must not run after a failed provenance recheck")
+                errno = EIO
+                return -1
+            })
+            Issue.record("Expected the concurrent change to be rejected")
+        } catch FileError.sourceChanged {}
+        #expect(opened == (change != "before-open"))
+        #expect(try Data(contentsOf: sourceURL) == expected)
+        #expect(try stamp(sourceURL).isSameObject(as: before))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originalDirectory.path) == ["fixture.csv"])
+    }
+
+    private var provenanceFixtureName: String { "org.open-csv-in-excel.provenance-fixture" }
+
+    private func markProvenance(_ token: UInt8) throws {
+        try updateAttribute(provenanceFixtureName, Data([token]))
+    }
+
+    private func simulatedProvenance(_ descriptor: Int32) throws -> SourceMetadata {
+        // APFS manages the real attribute. Map only a synthetic fixture attribute in test snapshots.
+        let actual = try SourceMetadata(descriptor)
+        var attributes = actual.attributes
+        attributes[Data("com.apple.provenance".utf8)] = attributes.removeValue(forKey: Data(provenanceFixtureName.utf8))
+        return SourceMetadata(lastUsed: actual.lastUsed, attributes: attributes, acl: actual.acl)
+    }
+
+    private func updateLastUsed(seconds: Int = 1_760_000_000) throws {
+        var timestamp = timespec(tv_sec: seconds, tv_nsec: 0)
+        let value = withUnsafeBytes(of: &timestamp) { Data($0) }
+        try updateAttribute("com.apple.lastuseddate#PS", value)
+    }
+
+    private func updateAttribute(_ name: String, _ value: Data) throws {
+        let descriptor = open(sourceURL.path, O_RDONLY | O_NOFOLLOW)
+        try #require(descriptor >= 0)
+        defer { close(descriptor) }
+        try setExtendedAttribute(name, value: value, on: descriptor)
+    }
+
     @Test func validUTF8BOMKeepsTheOriginalInodeEvenWhenReadOnly() throws {
         let bytes = CSVEncoding.utf8WithBOM("列,值\r\n1,2\n")
         try bytes.write(to: sourceURL)
